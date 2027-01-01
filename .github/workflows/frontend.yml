@@ -34,7 +34,7 @@ jobs:
       - run: gh api -X PUT "repos/$GH_REPO/actions/workflows/frontend.yml/enable"
       - id: plan
         run: |
-          card="$(git ls-files -s card scripts/build-frontend.sh | sha256sum | cut -c1-12)"
+          card="$(git ls-files -s card scripts/build-frontend.sh scripts/pack-card.mjs | sha256sum | cut -c1-12)"
           versions="$(bash scripts/plan.sh "$card")"
           echo "card=$card" >>"$GITHUB_OUTPUT"
           echo "versions=$versions" >>"$GITHUB_OUTPUT"

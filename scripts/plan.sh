@@ -15,5 +15,8 @@ for version in $stable $nightly; do
   built="$(gh release view "t3-v$version" --json body --jq .body 2>/dev/null || true)"
   [[ "$built" == *"card:$card"* ]] && continue
   grep -qxF "T3 Code $version ($card)" <<<"$failed" && continue
+  # A tag comes before its downloads, and the build compares itself with those.
+  assets="$(gh release view "v$version" -R pingdotgg/t3code --json assets --jq '.assets | length' 2>/dev/null || true)"
+  [[ "${assets:-0}" -gt 0 ]] || continue
   echo "$version"
 done | node -e 'console.log(JSON.stringify(require("fs").readFileSync(0, "utf8").split("\n").filter(Boolean)))'

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Builds T3 Code's web frontend with the card: build-frontend.sh <T3 Code version> <output folder>
-# Writes frontend.zip and frontend.zip.sha256. Needs git, Node.js and Vite+ (vp).
+# Writes two archives, each with a .sha256 file. Needs git, Node.js and Vite+ (vp).
+#   card.tar.xz   only the files that differ from T3 Code's own build, and a list of all files
+#   frontend.zip  everything, for when the widget can't use the files of the local T3 Code
 set -euo pipefail
 
 version="$1"
@@ -45,5 +47,20 @@ if command -v zip >/dev/null; then
 else
   "$SYSTEMROOT/System32/tar.exe" -a -cf "$(cygpath -w "$out/frontend.zip")" ./*
 fi
-sha256sum "$out/frontend.zip" | sed 's/^\\//' | cut -d' ' -f1 >"$out/frontend.zip.sha256"
-echo "Built T3 Code $version: $(du -h "$out/frontend.zip" | cut -f1)"
+
+# T3 Code ships the same web files on every platform, so its smallest download to unpack is enough.
+official="$root/.build/official"
+card="$root/.build/card"
+rm -rf "$official" "$card"
+mkdir -p "$official" "$card/files"
+if ! curl -fsSL --retry 3 "https://github.com/pingdotgg/t3code/releases/download/v$version/t3-$version-linux-x64.tar.gz" |
+  tar -xz -C "$official" --strip-components=2 t3-linux-x64/client; then
+  echo "::warning::T3 Code's own build was not found, so the card download holds every file."
+fi
+(cd "$root/scripts" && node pack-card.mjs "$dist" "$official" "$card")
+XZ_OPT=-9 tar -cJf "$out/card.tar.xz" -C "$card" files.txt files
+
+for name in card.tar.xz frontend.zip; do
+  sha256sum "$out/$name" | sed 's/^\\//' | cut -d' ' -f1 >"$out/$name.sha256"
+done
+echo "Built T3 Code $version: card $(du -h "$out/card.tar.xz" | cut -f1), everything $(du -h "$out/frontend.zip" | cut -f1)"
