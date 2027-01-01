@@ -1,0 +1,112 @@
+# Builds the card for every new T3 Code version and publishes it as release "t3-v<version>".
+name: Card
+
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["card/**", "scripts/**", ".github/workflows/frontend.yml"]
+
+concurrency:
+  group: card
+
+permissions: {}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+      actions: write
+    outputs:
+      card: ${{ steps.plan.outputs.card }}
+      versions: ${{ steps.plan.outputs.versions }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      # GitHub turns schedules off after 60 days without commits; enabling again restarts that clock.
+      - run: gh api -X PUT "repos/$GH_REPO/actions/workflows/frontend.yml/enable"
+      - id: plan
+        run: |
+          card="$(git ls-files -s card scripts/build-frontend.sh | sha256sum | cut -c1-12)"
+          versions="$(bash scripts/plan.sh "$card")"
+          echo "card=$card" >>"$GITHUB_OUTPUT"
+          echo "versions=$versions" >>"$GITHUB_OUTPUT"
+          echo "To build: $versions"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.versions != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        version: ${{ fromJSON(needs.plan.outputs.versions) }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version: "26"
+      - run: bash scripts/build-frontend.sh "$VERSION" out
+        env:
+          VERSION: ${{ matrix.version }}
+          BOOT_CHECK: "1"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: frontend-${{ matrix.version }}
+          path: out
+          compression-level: 0
+          retention-days: 1
+
+  # T3 Code's build code never runs with write access: only this job can publish.
+  publish:
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.versions != '[]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      CARD: ${{ needs.plan.outputs.card }}
+      VERSIONS: ${{ needs.plan.outputs.versions }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: frontend-*
+          path: builds
+      - run: |
+          for version in $(jq -r '.[]' <<<"$VERSIONS"); do
+            files="builds/frontend-$version"
+            if [[ ! -f "$files/frontend.zip" ]]; then
+              gh label create build-failed --force >/dev/null
+              gh issue create --label build-failed --title "T3 Code $version ($CARD)" \
+                --body "The card could not be built for this version. Close this issue to try again. Log: $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID"
+              continue
+            fi
+            tag="t3-v$version"
+            notes="Card for T3 Code $version. Downloaded by the widget; you don't need to. card:$CARD"
+            if gh release view "$tag" >/dev/null 2>&1; then
+              gh release upload "$tag" "$files"/* --clobber
+              gh release edit "$tag" --notes "$notes"
+            else
+              gh release create "$tag" "$files"/* --title "T3 Code $version" --notes "$notes" --prerelease --latest=false
+            fi
+          done
+          # Keep every stable version, but only the newest nightlies.
+          gh release list --limit 200 --json tagName --jq '.[].tagName' | grep '^t3-v.*-nightly' | sort -V | head -n -15 |
+            while read -r tag; do gh release delete "$tag" --yes --cleanup-tag; done

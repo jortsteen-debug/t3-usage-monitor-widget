@@ -1,0 +1,1335 @@
+import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
+import type { UsageProviderKind, UsageSummaryInput } from "@t3tools/contracts/usage";
+import { environmentIdsKey, usageSummaryInput } from "@t3tools/client-runtime/state/usage";
+import { mergeAnsweredUsage } from "@t3tools/client-runtime/state/usage-selection";
+import { useNowMinute } from "../../hooks/useNowMinute";
+import { useLocalStorage } from "../../hooks/useLocalStorage";
+import { usePrimarySettings } from "../../hooks/useSettings";
+import { formatCount, formatTokens, makeWindow } from "@t3tools/shared/usageFormat";
+import {
+  collectLimitAccounts,
+  collectLimitPools,
+  displayLimitWindows,
+  type LimitPool,
+  type LimitPoolWindow,
+} from "@t3tools/shared/usageLimits";
+import { formatResetsIn } from "@t3tools/shared/usageLimitsCopy";
+import { useNavigate } from "@tanstack/react-router";
+import * as Schema from "effect/Schema";
+import { useGT, useLocale, useMessages } from "gt-react";
+import {
+  ChartNoAxesColumnIcon,
+  ChevronDownIcon,
+  ChevronsDownUpIcon,
+  ChevronsUpDownIcon,
+  InfinityIcon,
+  RotateCcwIcon,
+  TriangleAlertIcon,
+  ZapIcon,
+} from "lucide-react";
+import { memo, useEffect, useState } from "react";
+
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { environmentPresentations } from "../../state/presentation";
+import { serverEnvironment } from "../../state/server";
+import { useUsage } from "../../state/usage";
+import { formatUpcomingTimestamp } from "../../timestampFormat";
+import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
+import { ClaudeAI, OpenAI } from "../Icons";
+import { providerClients } from "../settings/providerDriverMeta";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { useSidebarMobile, useSidebarVisibility } from "../ui/sidebar";
+import { PROVIDER_PRESENTATION, providersWithUsage } from "../usage/usageProviders";
+import { UsageGlass } from "./SidebarUsageCardGlass";
+
+/** Spend is re-read this often while the sidebar and window are visible. */
+const SPEND_REFRESH_MS = 30_000;
+const COMPACT_KEY = "t3code:sidebar-usage-card:compact";
+const METRIC_KEY = "t3code:sidebar-usage-card:metric";
+const LIMIT_DISPLAY_KEY = "t3code:sidebar-usage-card:limit-display";
+const UsageCardMetric = Schema.Literals(["cost", "tokens"]);
+type UsageCardMetric = typeof UsageCardMetric.Type;
+const LimitDisplayMode = Schema.Literals(["percent", "reset", "weekly"]);
+type LimitDisplayMode = typeof LimitDisplayMode.Type;
+const LIMIT_DISPLAY_ORDER: readonly LimitDisplayMode[] = ["percent", "reset", "weekly"];
+
+function nextLimitDisplayMode(current: LimitDisplayMode): LimitDisplayMode {
+  const index = LIMIT_DISPLAY_ORDER.indexOf(current);
+  return LIMIT_DISPLAY_ORDER[(index + 1) % LIMIT_DISPLAY_ORDER.length] ?? "percent";
+}
+
+/** Pace tightness (from claude-mods), used to pick which limit the compact row reports. */
+type PaceTone = "calm" | "fast" | "alert";
+
+const PACE_ALERT_POINTS = 15;
+const USED_ALERT_PERCENT = 90;
+const FALLBACK_HOT_PERCENT = 80;
+const RUN_OUT_MIN_USED = 15;
+/** Run-out warning thresholds: weekly windows wait a day, 5-hour windows half an hour. */
+const WEEKLY_RUN_OUT = { minElapsedMs: 24 * 60 * 60_000, urgentMs: 24 * 60 * 60_000 };
+const SESSION_RUN_OUT = { minElapsedMs: 30 * 60_000, urgentMs: 60 * 60_000 };
+
+const TONE_RANK: Readonly<Record<PaceTone, number>> = {
+  calm: 0,
+  fast: 1,
+  alert: 2,
+};
+
+/** Bars keep the provider color; only a nearly spent limit turns its percentage red. */
+function percentTextClass(used: number): string {
+  return used >= USED_ALERT_PERCENT
+    ? "text-right font-medium text-destructive tabular-nums"
+    : "text-right tabular-nums";
+}
+
+function defaultWindowMinutes(kind: LimitPoolWindow["kind"]): number | undefined {
+  switch (kind) {
+    case "session":
+      return 5 * 60;
+    case "weekly":
+      return 7 * 1440;
+    case "monthly":
+      return 30 * 1440;
+    default:
+      return undefined;
+  }
+}
+
+function windowElapsedPercent(window: LimitPoolWindow, now: number): number | null {
+  if (window.paceRemainingPercent !== null) {
+    return Math.max(0, Math.min(100, 100 - window.paceRemainingPercent));
+  }
+  const next = window.resets.find((reset) => reset.at > now);
+  const minutes = windowMinutes(window) ?? defaultWindowMinutes(window.kind);
+  if (next === undefined || minutes === undefined || minutes <= 0) return null;
+  const spanMs = minutes * 60_000;
+  const leftMs = next.at - now;
+  if (leftMs > spanMs) return null;
+  return Math.max(0, Math.min(100, ((spanMs - leftMs) / spanMs) * 100));
+}
+
+function paceToneOf(used: number, elapsed: number | null, kind: LimitPoolWindow["kind"]): PaceTone {
+  if (used <= 0) return "calm";
+  if (elapsed === null) return used >= FALLBACK_HOT_PERCENT ? "alert" : "calm";
+  const gap = used - elapsed;
+  if (used >= USED_ALERT_PERCENT) return "alert";
+  if (gap > PACE_ALERT_POINTS) {
+    // On day 1 of a weekly window, spending under half the quota is fast pace, not a red alert yet.
+    if (kind === "weekly" && elapsed < 15 && used < 50) return "fast";
+    return "alert";
+  }
+  if (gap > 0) return "fast";
+  return "calm";
+}
+
+interface RunOut {
+  readonly at: number;
+  readonly urgent: boolean;
+  /** 5-hour windows name a clock time; weekly windows name a day. */
+  readonly session: boolean;
+}
+
+/** When this window's pace so far would empty the limit before its reset, if it would. */
+function runOutOf(window: LimitPoolWindow, used: number, now: number): RunOut | null {
+  if (window.kind !== "weekly" && window.kind !== "session") return null;
+  const session = window.kind === "session";
+  const rule = session ? SESSION_RUN_OUT : WEEKLY_RUN_OUT;
+  const next = window.resets.find((reset) => reset.at > now);
+  if (next === undefined) return null;
+  const spanMs = (windowMinutes(window) ?? (session ? 5 * 60 : 7 * 1440)) * 60_000;
+  const elapsedMs = spanMs - (next.at - now);
+  if (elapsedMs < rule.minElapsedMs || used < RUN_OUT_MIN_USED || used >= 100) return null;
+  const runOutAt = now + ((100 - used) / used) * elapsedMs;
+  if (runOutAt >= next.at) return null;
+  return { at: runOutAt, urgent: runOutAt - now <= rule.urgentMs, session };
+}
+
+function formatRunOutDayPart(
+  at: number,
+  locale: string,
+  gt: ReturnType<typeof useGT>,
+): { readonly short: string; readonly clock: string; readonly day: string } {
+  const date = new Date(at);
+  const hour = date.getHours();
+  const part =
+    hour < 6
+      ? gt({ context: "short part of day, 0h to 6h" })`night`
+      : hour < 12
+        ? gt({ context: "short part of day, 6h to 12h" })`am`
+        : hour < 18
+          ? gt({ context: "short part of day, 12h to 18h" })`pm`
+          : gt({ context: "short part of day, 18h to 24h" })`eve`;
+  let weekday: string;
+  let clock: string;
+  try {
+    weekday = new Intl.DateTimeFormat(locale, { weekday: "short" }).format(date);
+    clock = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" }).format(date);
+  } catch {
+    weekday = new Intl.DateTimeFormat("en-US", { weekday: "short" }).format(date);
+    clock = new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit" }).format(date);
+  }
+  return { short: `${weekday} ${part}`, clock, day: weekday };
+}
+
+/**
+ * A 5-hour window runs out within hours: its warning names the clock time, not the day.
+ * `day` is the narrow form shown on the provider line ("sam." or "15:19").
+ */
+function formatRunOut(
+  runOut: RunOut,
+  locale: string,
+  gt: ReturnType<typeof useGT>,
+): { readonly short: string; readonly clock: string; readonly day: string } {
+  const formatted = formatRunOutDayPart(runOut.at, locale, gt);
+  return runOut.session
+    ? { short: formatted.clock, clock: formatted.clock, day: formatted.clock }
+    : formatted;
+}
+
+/** Each service's own brand colour; Antigravity shows Gemini's blue, the model whose limits it reports. */
+const DRIVER_COLORS: Readonly<Record<string, string>> = {
+  antigravity: "#4285f4",
+};
+
+function driverColor(driver: string): string {
+  return (
+    DRIVER_COLORS[driver] ??
+    Object.values(PROVIDER_PRESENTATION).find((entry) => entry.driverKind === driver)?.color ??
+    "var(--foreground)"
+  );
+}
+
+const moneyFormatters = new Map<string, Intl.NumberFormat>();
+
+/** Dollars with the bare symbol ("68,16 $"), not the locale's "$US", to stay short in the sidebar. */
+function formatMoney(value: number, locale: string): string {
+  let formatter = moneyFormatters.get(locale);
+  if (formatter === undefined) {
+    try {
+      formatter = new Intl.NumberFormat(locale, {
+        style: "currency",
+        currency: "USD",
+        currencyDisplay: "narrowSymbol",
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      });
+    } catch {
+      formatter = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+    }
+    moneyFormatters.set(locale, formatter);
+  }
+  return formatter.format(value);
+}
+/** Formats either dollars or compact tokens according to the chosen metric. */
+function formatUsageMetric(
+  value: number,
+  metric: UsageCardMetric,
+  locale: string,
+  unitOnSmallTokens = false,
+): string {
+  if (metric === "cost") return formatMoney(value, locale);
+  const formatted = formatTokens(value, locale);
+  if (unitOnSmallTokens && Math.abs(Math.round(value)) < 1e3) {
+    return `${formatted} tok`;
+  }
+  return formatted;
+}
+const SPEND_COLLAPSED_KEY = "t3code:sidebar-usage-card:spend-collapsed";
+
+interface LimitSummary {
+  readonly driver: LimitPool["driver"];
+  readonly label: string;
+  readonly displayName: string;
+  readonly windows: readonly LimitPoolWindow[];
+  /** Per-model windows, labelled by their model instead of their length. */
+  readonly scopedIds: ReadonlySet<string>;
+}
+
+function isAntigravityGeminiWindow(window: LimitPoolWindow): boolean {
+  return (
+    window.id.toLowerCase().startsWith("gemini") || window.label.toLowerCase().startsWith("gemini")
+  );
+}
+
+function isAntigravityThirdPartyWindow(window: LimitPoolWindow): boolean {
+  const id = window.id.toLowerCase();
+  const label = window.label.toLowerCase();
+  return id.startsWith("3p-") || label.startsWith("claude and gpt");
+}
+
+/** Claude's per-model weekly limits: labelled "Fable" since T3 Code 0.1.17, "Weekly · Fable" before. */
+function isClaudeModelWindow(window: LimitPoolWindow): boolean {
+  return window.members.some((member) => member.window.id.startsWith("seven_day_"));
+}
+
+function summarize(pool: LimitPool): LimitSummary | null {
+  const all = displayLimitWindows(pool);
+  // Antigravity reports Gemini and third-party (Claude & GPT) pools side by side:
+  // keep Gemini as the primary 5h/7d pair and surface Claude & GPT right below like per-model limits.
+  const primary =
+    pool.driver === "antigravity"
+      ? (() => {
+          const gemini = all.filter(isAntigravityGeminiWindow);
+          return gemini.length > 0 ? gemini : all;
+        })()
+      : all;
+  const session = primary.find((window) => window.kind === "session");
+  const weekly = primary.find((window) => window.kind === "weekly");
+  // Cursor and some Codex plans only report a monthly window.
+  const monthly =
+    session || weekly ? undefined : primary.find((window) => window.kind === "monthly");
+  // Per-model / secondary-pool limits such as Claude's "Fable" or Antigravity's
+  // "Claude and GPT models · Weekly" (shown as "Opus") can run out independently from primary windows.
+  const scoped =
+    pool.driver === "antigravity"
+      ? all.filter((window) => window.kind === "weekly" && isAntigravityThirdPartyWindow(window))
+      : all.filter(
+          (window) =>
+            window !== session &&
+            window !== weekly &&
+            (window.kind === "session" || window.kind === "weekly") &&
+            (isClaudeModelWindow(window) || window.label.includes(" · ")),
+        );
+  const windows = [session, weekly, ...scoped, monthly].filter((window) => window !== undefined);
+  if (windows.length === 0) return null;
+  const label =
+    providerClients.get(pool.driver)?.label ??
+    PROVIDER_DISPLAY_NAMES[pool.driver] ??
+    String(pool.driver);
+  return {
+    driver: pool.driver,
+    label,
+    displayName: pool.accounts[0]?.displayName ?? label,
+    windows,
+    scopedIds: new Set(scoped.map((window) => window.id)),
+  };
+}
+
+function windowMinutes(window: LimitPoolWindow): number | undefined {
+  return window.members.find((member) => member.window.windowDurationMins !== undefined)?.window
+    .windowDurationMins;
+}
+
+function ProviderMark({
+  driver,
+  displayName,
+}: {
+  readonly driver: string;
+  readonly displayName: string;
+}) {
+  switch (driver) {
+    case "claudeAgent":
+      return <ClaudeAI aria-hidden className="size-3 shrink-0" />;
+    case "codex":
+      return <OpenAI aria-hidden className="size-3 shrink-0 fill-current" />;
+    case "antigravity":
+      return (
+        <svg
+          aria-hidden
+          viewBox="0 0 24 24"
+          className="size-3 shrink-0 fill-current"
+          style={{ color: driverColor("antigravity") }}
+        >
+          <path d="M12 0C12 6.627 17.373 12 24 12C17.373 12 12 17.373 12 24C12 17.373 6.627 12 0 12C6.627 12 12 6.627 12 0Z" />
+        </svg>
+      );
+    default:
+      return (
+        <ProviderInstanceIcon
+          driverKind={driver as LimitPool["driver"]}
+          displayName={displayName}
+          showBadge={false}
+          className="size-3 shrink-0"
+          iconClassName="size-3"
+        />
+      );
+  }
+}
+
+function formatResetCountdown(
+  resetAt: number,
+  now: number,
+  gt: ReturnType<typeof useGT>,
+): string | null {
+  const diffMs = resetAt - now;
+  if (diffMs <= 0) return null;
+  const totalMinutes = Math.max(1, Math.ceil(diffMs / 60_000));
+  if (totalMinutes < 60) {
+    return gt({ context: "short reset countdown in minutes" })`${{ minutes: totalMinutes }}m`;
+  }
+  const totalHours = Math.floor(totalMinutes / 60);
+  const remMinutes = totalMinutes % 60;
+  if (totalHours < 24) {
+    if (remMinutes === 0) {
+      return gt({ context: "short reset countdown in whole hours" })`${{ hours: totalHours }}h`;
+    }
+    const mins = String(remMinutes).padStart(2, "0");
+    return gt({
+      context: "short reset countdown in hours and minutes",
+    })`${{ hours: totalHours }}h${{ minutes: mins }}`;
+  }
+  const days = Math.floor(totalHours / 24);
+  const remHours = totalHours % 24;
+  if (remHours === 0) {
+    return gt({ context: "short reset countdown in whole days" })`${{ days }}d`;
+  }
+  return gt({
+    context: "short reset countdown in days and hours",
+  })`${{ days }}d ${{ hours: remHours }}h`;
+}
+
+/** The row's short label: the scope of a per-model limit ("Fable", "Opus"), else the window length. */
+function windowShortLabel(
+  window: LimitPoolWindow,
+  scoped: boolean,
+  gt: ReturnType<typeof useGT>,
+): string {
+  const minutes = windowMinutes(window);
+  if (scoped && isAntigravityThirdPartyWindow(window)) {
+    return gt({ context: "short label for Antigravity third-party weekly limit" })`Opus`;
+  }
+  const scope = scoped ? window.label.split(" · ").slice(-1).join("") : null;
+  return scope !== null
+    ? scope
+    : minutes !== undefined && minutes < 24 * 60
+      ? gt({
+          context: "usage limit window length, short",
+        })`${{ hours: Math.round(minutes / 60) }}h`
+      : minutes !== undefined
+        ? gt({
+            context: "usage limit window length, short",
+          })`${{ days: Math.round(minutes / 1440) }}d`
+        : window.kind === "weekly"
+          ? gt({ context: "usage limit window length, short" })`7d`
+          : window.kind === "monthly"
+            ? gt({ context: "usage limit window length, short" })`1mo`
+            : gt({ context: "usage limit window length, short" })`5h`;
+}
+
+function WindowRow({
+  window,
+  weeklyUsed,
+  now,
+  color,
+  scoped,
+  displayMode,
+  onCycleDisplay,
+}: {
+  readonly window: LimitPoolWindow;
+  readonly weeklyUsed: number | null;
+  readonly now: number;
+  readonly color: string;
+  readonly scoped: boolean;
+  readonly displayMode: LimitDisplayMode;
+  readonly onCycleDisplay: () => void;
+}) {
+  const gt = useGT();
+  const locale = useLocale();
+  const m = useMessages();
+  const remaining = Math.max(0, Math.min(100, Math.round(window.remainingPercent)));
+  const used = 100 - remaining;
+  const elapsed = windowElapsedPercent(window, now);
+  const runOut = runOutOf(window, used, now);
+  const short = windowShortLabel(window, scoped, gt);
+  // Resets are sorted by time but not filtered: a stale account can sit first.
+  const next = window.resets.find((reset) => reset.at > now) ?? window.resets.at(-1);
+  const resetsIn = next ? formatResetsIn(next.member.window, now, m, "in") : null;
+  const resetShort = next ? formatResetCountdown(next.at, now, gt) : null;
+  const label = window.label;
+  const primaryTip = resetsIn
+    ? gt`${{ label }}: ${{ used }}% used, ${{ resetsIn }}`
+    : gt`${{ label }}: ${{ used }}% used`;
+  const runOutFormatted = runOut ? formatRunOut(runOut, locale, gt) : null;
+  const paceTip = runOutFormatted
+    ? runOut?.session
+      ? gt`At this pace, runs out around ${{ clock: runOutFormatted.clock }} before reset`
+      : gt`At this pace, runs out ${{ when: runOutFormatted.short }} (~${{ clock: runOutFormatted.clock }}) before reset`
+    : window.kind === "weekly" && next !== undefined && next.at > now && remaining > 0
+      ? gt`~${{ perDay: Math.round(remaining / Math.max(1, (next.at - now) / (24 * 60 * 60_000))) }}%/day left until reset`
+      : null;
+  const ariaLabel = paceTip ? `${primaryTip}. ${paceTip}` : primaryTip;
+  const cycleText =
+    displayMode === "reset"
+      ? (resetShort ?? gt`${{ used }}%`)
+      : displayMode === "weekly" && weeklyUsed !== null
+        ? gt`${{ used: weeklyUsed }}%`
+        : gt`${{ used }}%`;
+  const cycleClass =
+    displayMode === "reset" && resetShort
+      ? "text-right text-muted-foreground tabular-nums"
+      : displayMode === "weekly" && weeklyUsed !== null
+        ? percentTextClass(weeklyUsed)
+        : percentTextClass(used);
+  const cycleLabel =
+    displayMode === "percent"
+      ? "Click to show time until reset"
+      : displayMode === "reset"
+        ? "Click to show weekly limit percentage"
+        : "Click to show percentage";
+  const secondaryText =
+    displayMode === "weekly" && weeklyUsed !== null ? "7d" : (resetShort ?? "");
+  return (
+    <div className="flex flex-col gap-0.5">
+      <SharedTooltipTrigger
+        side="right"
+        label={
+          paceTip ? (
+            <div className="flex flex-col gap-0.5 text-left tabular-nums">
+              <div>{primaryTip}</div>
+              <div className="text-muted-foreground">{paceTip}</div>
+            </div>
+          ) : (
+            primaryTip
+          )
+        }
+        render={
+          <div
+            role="img"
+            aria-label={ariaLabel}
+            className="grid h-4 cursor-default grid-cols-[2.5rem_1fr_auto] items-center gap-1.5 text-xs whitespace-nowrap"
+          />
+        }
+      >
+        {runOut ? (
+          <span
+            className={
+              runOut.urgent
+                ? "flex min-w-0 items-center gap-0.5 text-destructive tabular-nums"
+                : "flex min-w-0 items-center gap-0.5 text-warning-foreground tabular-nums"
+            }
+          >
+            <TriangleAlertIcon aria-hidden className="size-2.5 shrink-0" />
+            <span className="truncate">{short}</span>
+          </span>
+        ) : (
+          <span className="truncate text-muted-foreground tabular-nums">{short}</span>
+        )}
+        <LimitBar used={used} elapsed={elapsed} color={color} />
+        <span className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            title={cycleLabel}
+            aria-label={cycleLabel}
+            onClick={(event) => {
+              event.stopPropagation();
+              onCycleDisplay();
+            }}
+            className={`${cycleClass} -mx-0.5 w-11 cursor-pointer rounded-sm px-0.5 transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset`}
+          >
+            {cycleText}
+          </button>
+          <span
+            aria-hidden
+            className={
+              secondaryText
+                ? "h-2.5 w-px shrink-0 bg-border"
+                : "h-2.5 w-px shrink-0 bg-transparent"
+            }
+          />
+          <span className="w-10 text-right text-2xs text-muted-foreground tabular-nums">
+            {secondaryText}
+          </span>
+        </span>
+      </SharedTooltipTrigger>
+    </div>
+  );
+}
+
+/** Margin hatching: a lighter stripe of the provider's own color, since the margin is still its limit. */
+function marginHatch(color: string): string {
+  const stripe = `color-mix(in srgb, ${color} 55%, transparent)`;
+  const gap = `color-mix(in srgb, ${color} 15%, transparent)`;
+  return `repeating-linear-gradient(-45deg, ${stripe} 0 2px, ${gap} 2px 5px)`;
+}
+
+function LimitBar({
+  used,
+  color,
+  elapsed = null,
+  compact = false,
+}: {
+  readonly used: number;
+  readonly color: string;
+  readonly elapsed?: number | null;
+  readonly compact?: boolean;
+}) {
+  // The solid bar is always what was used. Hatching in a lighter provider color after it marks the
+  // margin up to an even pace; running ahead draws nothing, the provider line says when it would
+  // block instead. Both ends are rounded like a full bar: the hatching runs from 0 under the
+  // solid bar, so the solid bar's rounded tip sits cleanly on it.
+  const margin = elapsed !== null && elapsed > used + 1 ? elapsed : 0;
+
+  // A fill as wide as its track renders a pixel short at fractional zoom: a full bar paints the
+  // track itself instead.
+  const full = used >= 100;
+  const bar = (
+    <span
+      style={full ? { backgroundColor: color } : undefined}
+      className={
+        compact
+          ? "usage-glass-track relative block h-[5px] shrink-0 transform-gpu overflow-hidden rounded-full"
+          : "usage-glass-track relative block h-[6px] shrink-0 transform-gpu overflow-hidden rounded-full"
+      }
+    >
+      {margin > 0 ? (
+        <span
+          className="absolute inset-y-0 left-0 rounded-full"
+          style={{ width: `${margin}%`, backgroundImage: marginHatch(color) }}
+        />
+      ) : null}
+      {full ? <span className="usage-glass-liquid absolute inset-0 rounded-full" /> : null}
+      {used > 0 && !full ? (
+        <span
+          className="usage-glass-liquid absolute inset-y-0 left-0 rounded-full"
+          style={{
+            width: `${used}%`,
+            minWidth: compact ? "5px" : "6px",
+            backgroundColor: color,
+          }}
+        />
+      ) : null}
+    </span>
+  );
+  // A fixed 16px slot puts the 6px bar on a whole pixel so every bar renders the same height.
+  return compact ? bar : <span className="block h-4 pt-1.25">{bar}</span>;
+}
+
+/** Auto-scaling power-of-10 token milestone (100K, 1M, 10M, …) for providers without rate limits. */
+const MIN_TOKEN_MILESTONE = 100_000;
+const MAX_TOKEN_MILESTONE = 1_000_000_000_000;
+
+function tokenMilestoneScale(tokens: number): number {
+  let scale = MIN_TOKEN_MILESTONE;
+  while (tokens > scale && scale < MAX_TOKEN_MILESTONE) {
+    scale *= 10;
+  }
+  return scale;
+}
+
+function tokenMilestonePercent(tokens: number, scale: number): number {
+  if (tokens <= 0 || scale <= 0) return 0;
+  return Math.max(2, Math.min(100, Math.round((tokens / scale) * 100)));
+}
+
+/** One line per service: its bars stacked, and the share of the tightest limit. */
+function CompactLimitRow({
+  summary,
+  now,
+  displayMode,
+  onCycleDisplay,
+}: {
+  readonly summary: LimitSummary;
+  readonly now: number;
+  readonly displayMode: LimitDisplayMode;
+  readonly onCycleDisplay: () => void;
+}) {
+  const gt = useGT();
+  const locale = useLocale();
+  const color = driverColor(summary.driver);
+  const rows = summary.windows.map((window) => {
+    const used = 100 - Math.max(0, Math.min(100, Math.round(window.remainingPercent)));
+    const elapsed = windowElapsedPercent(window, now);
+    const tone = paceToneOf(used, elapsed, window.kind);
+    const runOut = runOutOf(window, used, now);
+    return {
+      window,
+      used,
+      elapsed,
+      tone,
+      runOut,
+    };
+  });
+  const tightest = rows.reduce((worst, row) => {
+    const rankDiff = TONE_RANK[row.tone] - TONE_RANK[worst.tone];
+    if (rankDiff !== 0) return rankDiff > 0 ? row : worst;
+    return row.used > worst.used ? row : worst;
+  });
+  const weeklyRow = rows.find(
+    (row) => row.window.kind === "weekly" && !summary.scopedIds.has(row.window.id),
+  );
+  const tightestNext =
+    tightest.window.resets.find((reset) => reset.at > now) ?? tightest.window.resets.at(-1);
+  const tightestReset = tightestNext ? formatResetCountdown(tightestNext.at, now, gt) : null;
+  const cycleText =
+    displayMode === "reset" && tightestReset
+      ? tightestReset
+      : displayMode === "weekly" && weeklyRow
+        ? gt`${{ used: weeklyRow.used }}%`
+        : gt`${{ used: tightest.used }}%`;
+  const cycleClass =
+    displayMode === "reset" && tightestReset
+      ? "text-right text-muted-foreground tabular-nums"
+      : displayMode === "weekly" && weeklyRow
+        ? percentTextClass(weeklyRow.used)
+        : percentTextClass(tightest.used);
+  const cycleLabel =
+    displayMode === "percent"
+      ? "Click to show time until reset"
+      : displayMode === "reset"
+        ? "Click to show weekly limit percentage"
+        : "Click to show percentage";
+  const lines = rows.map(({ window, used, runOut }) => {
+    const label = window.label;
+    const base = gt`${{ label }}: ${{ used }}% used`;
+    if (!runOut) return base;
+    const when = formatRunOut(runOut, locale, gt).short;
+    return `${base} · ⚠ ${when}`;
+  });
+  return (
+    <SharedTooltipTrigger
+      side="right"
+      label={
+        <div className="flex flex-col gap-0.5 text-left">
+          <div className="font-medium">{summary.label}</div>
+          {lines.map((line) => (
+            <div key={line} className="tabular-nums">
+              {line}
+            </div>
+          ))}
+        </div>
+      }
+      render={
+        <div
+          role="img"
+          aria-label={[summary.label, ...lines].join(", ")}
+          className="grid cursor-default grid-cols-[0.75rem_1fr_auto] items-center gap-2 text-xs whitespace-nowrap"
+        />
+      }
+    >
+      <ProviderMark driver={summary.driver} displayName={summary.displayName} />
+      <span className="flex flex-col gap-0.5">
+        {rows.map((row) => (
+          <LimitBar
+            key={row.window.id}
+            used={row.used}
+            elapsed={row.elapsed}
+            color={color}
+            compact
+          />
+        ))}
+      </span>
+      <button
+        type="button"
+        title={cycleLabel}
+        aria-label={cycleLabel}
+        onClick={(event) => {
+          event.stopPropagation();
+          onCycleDisplay();
+        }}
+        className={`${cycleClass} -mx-0.5 min-w-10 cursor-pointer rounded-sm px-0.5 transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset`}
+      >
+        {cycleText}
+      </button>
+    </SharedTooltipTrigger>
+  );
+}
+
+function LimitBlock({
+  summary,
+  now,
+  displayMode,
+  onCycleDisplay,
+}: {
+  readonly summary: LimitSummary;
+  readonly now: number;
+  readonly displayMode: LimitDisplayMode;
+  readonly onCycleDisplay: () => void;
+}) {
+  const gt = useGT();
+  const locale = useLocale();
+  const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
+  const m = useMessages();
+  const weeklyWindow = summary.windows.find(
+    (window) => window.kind === "weekly" && !summary.scopedIds.has(window.id),
+  );
+  const weeklyUsed =
+    weeklyWindow !== undefined
+      ? 100 - Math.max(0, Math.min(100, Math.round(weeklyWindow.remainingPercent)))
+      : null;
+  // Run-outs sit on the provider's line so rows never grow: "blocked › 5h → 15:15 · 7d → Sat", in the
+  // rows' order, each warned row marking its own label. They take the reset clock's room; every
+  // row still shows its own countdown.
+  const warnings = summary.windows.flatMap((window) => {
+    const used = 100 - Math.max(0, Math.min(100, Math.round(window.remainingPercent)));
+    const runOut = runOutOf(window, used, now);
+    if (runOut === null) return [];
+    const label = windowShortLabel(window, summary.scopedIds.has(window.id), gt);
+    return [
+      {
+        id: window.id,
+        urgent: runOut.urgent,
+        label,
+        when: formatRunOut(runOut, locale, gt).day,
+      },
+    ];
+  });
+  const nextReset = summary.windows
+    .flatMap((window) => window.resets)
+    .filter((reset) => reset.at > now)
+    .toSorted((a, b) => a.at - b.at)[0];
+  const sameDay =
+    nextReset !== undefined &&
+    new Date(nextReset.at).toDateString() === new Date(now).toDateString();
+  // A clock time while it is today, else a short countdown so the row fits a narrow sidebar.
+  const resetAt =
+    nextReset === undefined
+      ? null
+      : sameDay
+        ? formatUpcomingTimestamp(
+            new Date(nextReset.at).toISOString(),
+            timestampFormat,
+            now,
+            undefined,
+            m,
+          )
+        : formatResetsIn(nextReset.member.window, now, m, "refill");
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex min-w-0 items-center gap-1.5">
+        <ProviderMark driver={summary.driver} displayName={summary.displayName} />
+        <span className="min-w-12 flex-1 truncate">{summary.label}</span>
+        {/* Two run-outs fill a narrow sidebar on their own: the lead-in would push the last one out. */}
+        {warnings.length === 1 ? (
+          <span className="flex shrink-0 items-center gap-1 text-2xs text-muted-foreground">
+            {gt({ context: "usage limits will block you at these times, very short" })`blocked`}
+            <span aria-hidden>›</span>
+          </span>
+        ) : null}
+        {warnings.map((warning, index) => (
+          <span key={warning.id} className="flex shrink-0 items-center gap-1 text-2xs tabular-nums">
+            {index > 0 ? (
+              <span aria-hidden className="text-muted-foreground">
+                ·
+              </span>
+            ) : null}
+            <span
+              className={
+                warning.urgent
+                  ? "flex items-center gap-0.5 text-destructive"
+                  : "flex items-center gap-0.5 text-warning-foreground"
+              }
+            >
+              {warning.label}
+              <span aria-hidden className="text-muted-foreground">
+                →
+              </span>
+              {warning.when}
+            </span>
+          </span>
+        ))}
+        {resetAt && warnings.length === 0 ? (
+          <span className="flex min-w-0 items-center gap-0.5 text-xs text-muted-foreground tabular-nums">
+            {sameDay ? <RotateCcwIcon aria-hidden className="size-2.5 shrink-0" /> : null}
+            <span className="truncate">{resetAt}</span>
+          </span>
+        ) : null}
+      </div>
+      {summary.windows.map((window) => (
+        <WindowRow
+          key={window.id}
+          window={window}
+          weeklyUsed={weeklyUsed}
+          now={now}
+          color={driverColor(summary.driver)}
+          scoped={summary.scopedIds.has(window.id)}
+          displayMode={displayMode}
+          onCycleDisplay={onCycleDisplay}
+        />
+      ))}
+    </div>
+  );
+}
+
+/** Provider without rate limits: infinity bar scaled to the current token decade (100K, 1M, …). */
+function UnlimitedProviderRow({
+  provider,
+  weekCost,
+  weekTokens,
+  metric,
+  compact,
+}: {
+  readonly provider: UsageProviderKind;
+  readonly weekCost: number;
+  readonly weekTokens: number;
+  readonly metric: UsageCardMetric;
+  readonly compact: boolean;
+}) {
+  const gt = useGT();
+  const locale = useLocale();
+  const presentation = PROVIDER_PRESENTATION[provider];
+  const color = driverColor(presentation.driverKind);
+  const scale = tokenMilestoneScale(weekTokens);
+  const fill = tokenMilestonePercent(weekTokens, scale);
+  const tokensLabel = formatTokens(weekTokens, locale);
+  const scaleLabel = formatTokens(scale, locale);
+  const displayValue =
+    metric === "cost" && weekCost > 0 ? formatMoney(weekCost, locale) : tokensLabel;
+  const detail =
+    weekCost > 0
+      ? gt`${{ tokens: tokensLabel }} / ${{ scale: scaleLabel }} tokens (${{ money: formatMoney(weekCost, locale) }}) over 7 days`
+      : gt`${{ tokens: tokensLabel }} / ${{ scale: scaleLabel }} tokens over 7 days`;
+  const ariaLabel = `${presentation.label}: ${detail}`;
+
+  if (compact) {
+    return (
+      <SharedTooltipTrigger
+        side="right"
+        label={
+          <div className="flex flex-col gap-0.5 text-left">
+            <div className="font-medium">{presentation.label}</div>
+            <div className="tabular-nums">{detail}</div>
+          </div>
+        }
+        render={
+          <div
+            role="img"
+            aria-label={ariaLabel}
+            className="grid cursor-default grid-cols-[0.75rem_1fr_auto] items-center gap-2 text-xs whitespace-nowrap"
+          />
+        }
+      >
+        <ProviderMark driver={presentation.driverKind} displayName={presentation.label} />
+        <LimitBar used={fill} color={color} compact />
+        <span className="min-w-10 text-right tabular-nums">{displayValue}</span>
+      </SharedTooltipTrigger>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex min-w-0 items-center gap-1.5">
+        <ProviderMark driver={presentation.driverKind} displayName={presentation.label} />
+        <span className="min-w-12 flex-1 truncate">{presentation.label}</span>
+        <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+          {gt({ context: "usage limit window length, short" })`7d`}
+        </span>
+      </div>
+      <SharedTooltipTrigger
+        side="right"
+        label={ariaLabel}
+        render={
+          <div
+            role="img"
+            aria-label={ariaLabel}
+            className="grid h-4 cursor-default grid-cols-[2.5rem_1fr_auto] items-center gap-1.5 text-xs whitespace-nowrap"
+          />
+        }
+      >
+        <span className="flex items-center text-muted-foreground">
+          <InfinityIcon aria-hidden className="size-3.5" />
+        </span>
+        <LimitBar used={fill} color={color} />
+        <span className="min-w-10 text-right tabular-nums">{displayValue}</span>
+      </SharedTooltipTrigger>
+    </div>
+  );
+}
+
+/** Switches the top usage total and breakdown between dollars and tokens. */
+function SpendMetricToggle({
+  metric,
+  onChange,
+}: {
+  readonly metric: UsageCardMetric;
+  readonly onChange: (next: UsageCardMetric) => void;
+}) {
+  const gt = useGT();
+  const optionClass = (active: boolean) =>
+    active
+      ? "usage-glass-toggle-active rounded-full px-2 text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+      : "rounded-full px-2 text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
+  return (
+    <div
+      role="group"
+      aria-label={gt`Show usage as`}
+      className="usage-glass-toggle flex shrink-0 items-center rounded-full p-0.5 text-xs"
+    >
+      <button
+        type="button"
+        aria-label={gt`Show dollars`}
+        aria-pressed={metric === "cost"}
+        onClick={() => onChange("cost")}
+        className={optionClass(metric === "cost")}
+      >
+        $
+      </button>
+      <button
+        type="button"
+        aria-label={gt`Show tokens`}
+        aria-pressed={metric === "tokens"}
+        onClick={() => onChange("tokens")}
+        className={optionClass(metric === "tokens")}
+      >
+        {gt({ context: "usage shown as token count, short" })`Tok`}
+      </button>
+    </div>
+  );
+}
+
+/** Today's calendar window inside a 7-day read, kept stable until the local day changes. */
+function useWeekWindow(now: number): UsageSummaryInput {
+  const [window, setWindow] = useState(() => makeWindow(7, new Date(now), "day"));
+  const fresh = makeWindow(7, new Date(now), "day");
+  if (fresh.untilDay !== window.untilDay || fresh.timeZone !== window.timeZone) {
+    setWindow(fresh);
+    return fresh;
+  }
+  return window;
+}
+
+/** Spend today and per-service limits, always in view at the bottom of the sidebar. */
+export const SidebarUsageCard = memo(function SidebarUsageCard() {
+  const gt = useGT();
+  const locale = useLocale();
+  const navigate = useNavigate();
+  const { isMobile, setOpenMobile } = useSidebarMobile();
+  const sidebarVisible = useSidebarVisibility();
+  const now = Date.parse(`${useNowMinute()}:00Z`);
+  const [spendCollapsed, setSpendCollapsed] = useLocalStorage(
+    SPEND_COLLAPSED_KEY,
+    false,
+    Schema.Boolean,
+  );
+
+  const [compact, setCompact] = useLocalStorage(COMPACT_KEY, false, Schema.Boolean);
+  const [metric, setMetric] = useLocalStorage(METRIC_KEY, "cost", UsageCardMetric);
+  const [limitDisplay, setLimitDisplay] = useLocalStorage(
+    LIMIT_DISPLAY_KEY,
+    "percent",
+    LimitDisplayMode,
+  );
+  const cycleLimitDisplay = () => setLimitDisplay(nextLimitDisplayMode(limitDisplay));
+
+  const presentations = useAtomValue(environmentPresentations.presentationsWithProvidersAtom);
+  const limits = collectLimitPools(collectLimitAccounts(presentations), now).flatMap((pool) => {
+    const summary = summarize(pool);
+    return summary ? [summary] : [];
+  });
+
+  const window = useWeekWindow(now);
+  const { shown, merged: answered, environments } = useUsage(window);
+  const merged = shown?.merged ?? answered;
+  const readable = environments.filter((environment) => environment.canReadDiagnostics);
+  const spendFailed =
+    shown === null &&
+    readable.length > 0 &&
+    readable.every((environment) => environment.error !== null);
+  const canReadSpend = readable.length > 0 && !spendFailed;
+  const spendLoading = canReadSpend && shown === null;
+  const readableKey = environmentIdsKey(readable.map((environment) => environment.environmentId));
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- spend has no server push, so re-read it on a timer while visible
+  useEffect(() => {
+    if (!sidebarVisible || readableKey === "") return;
+    const ids = JSON.parse(readableKey) as EnvironmentId[];
+    const tick = () => {
+      if (document.visibilityState !== "visible") return;
+      for (const environmentId of ids) {
+        appAtomRegistry.refresh(
+          serverEnvironment.usageSummary({
+            environmentId,
+            input: usageSummaryInput(
+              window,
+              appAtomRegistry.get(serverEnvironment.usageModelFilterAtom(environmentId)),
+            ),
+          }),
+        );
+      }
+    };
+    // Catch up at once when the sidebar or window comes back after a while hidden.
+    tick();
+    const id = globalThis.setInterval(tick, SPEND_REFRESH_MS);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      globalThis.clearInterval(id);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [sidebarVisible, readableKey, window]);
+
+  const today = merged.daily.find((day) => day.day === window.untilDay);
+  const todayEnvironments = shown?.environments ?? environments;
+  const todayMerged = mergeAnsweredUsage(
+    todayEnvironments,
+    (bucket) => bucket.day === window.untilDay,
+  );
+  const todayCacheSavings = todayMerged.costQuality.cacheSavingsUsd;
+  const todayCachedTokens = todayMerged.cachedInputTokens;
+  const todayInputTokens =
+    todayMerged.uncachedInputTokens +
+    todayMerged.cachedInputTokens +
+    todayMerged.cacheCreationTokens;
+  const todayCacheHitPercent =
+    todayInputTokens > 0 ? Math.round((todayCachedTokens / todayInputTokens) * 100) : null;
+  const todayCost = today?.costUsd ?? 0;
+  const todayTokens = today?.totalTokens ?? 0;
+  const todayTotal = metric === "cost" ? todayCost : todayTokens;
+  const todayCostOf = (provider: UsageProviderKind) =>
+    today?.byProvider.get(provider)?.costUsd ?? 0;
+  const todayTokensOf = (provider: UsageProviderKind) =>
+    today?.byProvider.get(provider)?.totalTokens ?? 0;
+  const todayOf = (provider: UsageProviderKind) =>
+    metric === "cost" ? todayCostOf(provider) : todayTokensOf(provider);
+  const weekCostOf = (provider: UsageProviderKind) =>
+    merged.providers.find((item) => item.provider === provider)?.costUsd ?? 0;
+  const weekTokensOf = (provider: UsageProviderKind) =>
+    merged.providers.find((item) => item.provider === provider)?.totalTokens ?? 0;
+  const crossTooltip = (costUsd: number, totalTokens: number) =>
+    metric === "cost"
+      ? gt`${{ tokens: formatTokens(totalTokens, locale) }} tokens`
+      : gt`${{ money: formatMoney(costUsd, locale) }} · ${{ count: formatCount(totalTokens, locale) }} tokens`;
+  const cacheMoneyLine =
+    todayCacheSavings >= 0.01
+      ? gt`Cache saved today: ${{ money: formatMoney(todayCacheSavings, locale) }}`
+      : null;
+  const cacheTokensLine =
+    todayCachedTokens > 0
+      ? todayCacheHitPercent !== null
+        ? gt`Cache: ${{ tokens: formatTokens(todayCachedTokens, locale) }} read (${{ percent: todayCacheHitPercent }}%)`
+        : gt`Cache: ${{ tokens: formatTokens(todayCachedTokens, locale) }} read`
+      : null;
+  const activeCacheLine =
+    metric === "cost" ? (cacheMoneyLine ?? cacheTokensLine) : (cacheTokensLine ?? cacheMoneyLine);
+  const secondaryCacheLine =
+    metric === "cost"
+      ? cacheMoneyLine
+        ? cacheTokensLine
+        : null
+      : cacheTokensLine
+        ? cacheMoneyLine
+        : null;
+  const spendProviders = providersWithUsage(merged.providers).toSorted(
+    (left, right) => todayOf(right) - todayOf(left),
+  );
+  const limitedDrivers = new Set<string>(limits.map((summary) => summary.driver));
+  const unlimited = spendProviders.filter(
+    (provider) => !limitedDrivers.has(PROVIDER_PRESENTATION[provider].driverKind),
+  );
+
+  if (!canReadSpend && limits.length === 0) return null;
+
+  const tints = [
+    ...limits.map((summary) => driverColor(summary.driver)),
+    ...unlimited.map((provider) => driverColor(PROVIDER_PRESENTATION[provider].driverKind)),
+  ];
+
+  const openUsage = () => {
+    if (isMobile) setOpenMobile(false);
+    void navigate({ to: "/usage" });
+  };
+
+  const todayLabel = gt({ context: "spending since midnight" })`Today`;
+  const header = (
+    <div className="flex items-center gap-1.5">
+      {compact || !canReadSpend || spendProviders.length === 0 ? (
+        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+          {canReadSpend ? todayLabel : gt`Limits`}
+        </span>
+      ) : (
+        <button
+          type="button"
+          aria-expanded={!spendCollapsed}
+          aria-label={spendCollapsed ? gt`Show spending by service` : gt`Hide spending by service`}
+          onClick={() => setSpendCollapsed(!spendCollapsed)}
+          className="flex min-w-0 flex-1 items-center gap-1 rounded-sm text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        >
+          <span>{todayLabel}</span>
+          <ChevronDownIcon
+            aria-hidden
+            className={spendCollapsed ? "size-3 -rotate-90" : "size-3"}
+          />
+        </button>
+      )}
+      {compact && canReadSpend ? (
+        spendLoading ? (
+          <span aria-hidden className="h-4 w-12 rounded-sm bg-muted" />
+        ) : (
+          <SharedTooltipTrigger
+            side="right"
+            label={
+              <div className="flex flex-col gap-0.5 text-left tabular-nums">
+                <div>{crossTooltip(todayCost, todayTokens)}</div>
+                {activeCacheLine ? (
+                  <div className="text-muted-foreground">{activeCacheLine}</div>
+                ) : null}
+                <div className="text-muted-foreground">
+                  {metric === "cost" ? gt`Show tokens` : gt`Show dollars`}
+                </div>
+              </div>
+            }
+            render={
+              <button
+                type="button"
+                aria-label={metric === "cost" ? gt`Show tokens` : gt`Show dollars`}
+                onClick={() => setMetric(metric === "cost" ? "tokens" : "cost")}
+                className="-mx-0.5 shrink-0 cursor-pointer rounded-sm px-1 text-xs font-semibold tabular-nums transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+              />
+            }
+          >
+            {formatUsageMetric(todayTotal, metric, locale, true)}
+          </SharedTooltipTrigger>
+        )
+      ) : null}
+      <SharedTooltipTrigger
+        side="right"
+        label={compact ? gt`Detailed view` : gt`Compact view`}
+        render={
+          <button
+            type="button"
+            aria-label={compact ? gt`Detailed view` : gt`Compact view`}
+            aria-pressed={compact}
+            onClick={() => setCompact(!compact)}
+            className="rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          />
+        }
+      >
+        {compact ? (
+          <ChevronsUpDownIcon aria-hidden className="size-3.5" />
+        ) : (
+          <ChevronsDownUpIcon aria-hidden className="size-3.5" />
+        )}
+      </SharedTooltipTrigger>
+      <SharedTooltipTrigger
+        side="right"
+        label={gt`Usage`}
+        render={
+          <button
+            type="button"
+            aria-label={gt`Open usage`}
+            onClick={openUsage}
+            className="rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          />
+        }
+      >
+        <ChartNoAxesColumnIcon aria-hidden className="size-3.5" />
+      </SharedTooltipTrigger>
+    </div>
+  );
+
+  const unlimitedRows = unlimited.map((provider) => (
+    <UnlimitedProviderRow
+      key={provider}
+      provider={provider}
+      weekCost={weekCostOf(provider)}
+      weekTokens={weekTokensOf(provider)}
+      metric={metric}
+      compact={compact}
+    />
+  ));
+
+  if (compact) {
+    return (
+      <UsageGlass tints={tints} className="flex flex-col gap-2 p-3 text-sm">
+        {header}
+        {limits.map((summary) => (
+          <CompactLimitRow
+            key={summary.driver}
+            summary={summary}
+            now={now}
+            displayMode={limitDisplay}
+            onCycleDisplay={cycleLimitDisplay}
+          />
+        ))}
+        {unlimitedRows}
+      </UsageGlass>
+    );
+  }
+
+  return (
+    <UsageGlass tints={tints} className="flex flex-col gap-2 p-3 text-sm">
+      {header}
+      {canReadSpend ? (
+        <>
+          <div className="flex items-center justify-between gap-2">
+            {spendLoading ? (
+              <div aria-hidden className="h-5 w-20 rounded-md bg-muted" />
+            ) : (
+              <SharedTooltipTrigger
+                side="right"
+                label={
+                  (secondaryCacheLine ?? activeCacheLine) ? (
+                    <div className="flex flex-col gap-0.5 text-left tabular-nums">
+                      <div>{crossTooltip(todayCost, todayTokens)}</div>
+                      <div className="text-muted-foreground">
+                        {secondaryCacheLine ?? activeCacheLine}
+                      </div>
+                    </div>
+                  ) : (
+                    crossTooltip(todayCost, todayTokens)
+                  )
+                }
+                render={
+                  <div className="min-w-0 cursor-default truncate text-lg leading-none font-semibold tracking-tight tabular-nums" />
+                }
+              >
+                <span>{formatUsageMetric(todayTotal, metric, locale)}</span>
+                {metric === "tokens" ? (
+                  <span className="ml-1 text-xs font-normal text-muted-foreground">tok</span>
+                ) : null}
+              </SharedTooltipTrigger>
+            )}
+            <SpendMetricToggle metric={metric} onChange={setMetric} />
+          </div>
+          {!spendLoading && activeCacheLine ? (
+            secondaryCacheLine ? (
+              <SharedTooltipTrigger
+                side="right"
+                label={secondaryCacheLine}
+                render={
+                  <div className="flex min-w-0 cursor-default items-center gap-1 text-xs text-muted-foreground tabular-nums" />
+                }
+              >
+                <ZapIcon aria-hidden className="size-3 shrink-0" />
+                <span className="truncate">{activeCacheLine}</span>
+              </SharedTooltipTrigger>
+            ) : (
+              <div className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground tabular-nums">
+                <ZapIcon aria-hidden className="size-3 shrink-0" />
+                <span className="truncate">{activeCacheLine}</span>
+              </div>
+            )
+          ) : null}
+          {!spendCollapsed && spendProviders.length > 0 ? (
+            <div className="flex flex-col gap-1">
+              {spendProviders.map((provider) => (
+                <SharedTooltipTrigger
+                  key={provider}
+                  side="right"
+                  label={crossTooltip(todayCostOf(provider), todayTokensOf(provider))}
+                  render={<div className="flex min-w-0 cursor-default items-center gap-1.5" />}
+                >
+                  <ProviderMark
+                    driver={PROVIDER_PRESENTATION[provider].driverKind}
+                    displayName={PROVIDER_PRESENTATION[provider].label}
+                  />
+                  <span className="min-w-0 flex-1 truncate">
+                    {PROVIDER_PRESENTATION[provider].label}
+                  </span>
+                  <span className="shrink-0 text-muted-foreground tabular-nums">
+                    {formatUsageMetric(todayOf(provider), metric, locale)}
+                  </span>
+                </SharedTooltipTrigger>
+              ))}
+            </div>
+          ) : null}
+        </>
+      ) : null}
+      {limits.length > 0 || unlimited.length > 0 ? (
+        <>
+          {canReadSpend ? <div className="usage-glass-divider" /> : null}
+          {limits.map((summary) => (
+            <LimitBlock
+              key={summary.driver}
+              summary={summary}
+              now={now}
+              displayMode={limitDisplay}
+              onCycleDisplay={cycleLimitDisplay}
+            />
+          ))}
+          {unlimitedRows}
+        </>
+      ) : null}
+    </UsageGlass>
+  );
+});

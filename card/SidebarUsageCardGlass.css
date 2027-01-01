@@ -1,0 +1,154 @@
+/* Liquid glass for the sidebar usage card. Layers, back to front: glow, pane, shine, rim, content. */
+.usage-glass {
+  --usage-glass-tint: 34%;
+  --usage-glass-fill-top: rgb(255 255 255 / 62%);
+  --usage-glass-fill-bottom: rgb(255 255 255 / 34%);
+  --usage-glass-rim-lit: rgb(255 255 255 / 95%);
+  --usage-glass-rim-dim: rgb(0 0 0 / 9%);
+  --usage-glass-shine: rgb(255 255 255 / 60%);
+  --usage-glass-track: rgb(0 0 0 / 9%);
+  --usage-glass-track-shade: rgb(0 0 0 / 16%);
+
+  /* Secondary text sits on tinted glass, so it needs more contrast than on the flat sidebar. */
+  --contrast-muted-foreground: color-mix(in srgb, var(--foreground) 72%, transparent);
+
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  border-radius: 16px;
+  box-shadow:
+    0 0 0 1px rgb(0 0 0 / 5%),
+    0 8px 20px -10px rgb(0 0 0 / 22%);
+}
+
+.dark .usage-glass {
+  --usage-glass-tint: 40%;
+  --usage-glass-fill-top: rgb(255 255 255 / 11%);
+  --usage-glass-fill-bottom: rgb(255 255 255 / 4%);
+  --usage-glass-rim-lit: rgb(255 255 255 / 52%);
+  --usage-glass-rim-dim: rgb(255 255 255 / 9%);
+  --usage-glass-shine: rgb(255 255 255 / 13%);
+  --usage-glass-track: rgb(255 255 255 / 10%);
+  --usage-glass-track-shade: rgb(0 0 0 / 45%);
+
+  box-shadow:
+    0 0 0 1px rgb(0 0 0 / 35%),
+    0 10px 24px -12px rgb(0 0 0 / 75%);
+}
+
+.usage-glass-defs {
+  position: absolute;
+}
+
+.usage-glass-glow,
+.usage-glass-pane,
+.usage-glass-shine,
+.usage-glass-rim {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.usage-glass-pane {
+  background: linear-gradient(
+    165deg,
+    var(--usage-glass-fill-top),
+    var(--usage-glass-fill-bottom) 55%
+  );
+  box-shadow:
+    inset 0 1px 1px var(--usage-glass-shine),
+    inset 0 -8px 14px -10px var(--usage-glass-shine);
+}
+
+/* The highlight sits at the top left until the pointer moves over the card. */
+.usage-glass-shine {
+  background: radial-gradient(
+    170px circle at var(--usage-glass-x, 18%) var(--usage-glass-y, 0%),
+    var(--usage-glass-shine),
+    transparent 70%
+  );
+  opacity: 0.55;
+  transition: opacity 200ms ease-out;
+}
+
+.usage-glass:hover .usage-glass-shine {
+  opacity: 0.9;
+}
+
+/* A one pixel rim, lit at two opposite corners like a curved edge. */
+.usage-glass-rim {
+  padding: 1px;
+  background: linear-gradient(
+    140deg,
+    var(--usage-glass-rim-lit),
+    var(--usage-glass-rim-dim) 32%,
+    var(--usage-glass-rim-dim) 68%,
+    var(--usage-glass-rim-lit)
+  );
+  mask:
+    linear-gradient(#000 0 0) content-box exclude,
+    linear-gradient(#000 0 0);
+}
+
+/* Bars: liquid in a glass tube. */
+.usage-glass-track {
+  background-color: var(--usage-glass-track);
+  box-shadow: inset 0 1px 1.5px var(--usage-glass-track-shade);
+}
+
+.usage-glass-liquid {
+  background-image: linear-gradient(
+    to bottom,
+    rgb(255 255 255 / 55%),
+    rgb(255 255 255 / 8%) 45%,
+    rgb(0 0 0 / 14%)
+  );
+}
+
+.usage-glass-divider {
+  height: 1px;
+  background: linear-gradient(
+    to right,
+    transparent,
+    color-mix(in srgb, var(--foreground) 16%, transparent) 15% 85%,
+    transparent
+  );
+}
+
+.usage-glass-toggle {
+  background-color: var(--usage-glass-track);
+  box-shadow: inset 0 1px 2px var(--usage-glass-track-shade);
+}
+
+.usage-glass-toggle-active {
+  background: linear-gradient(to bottom, var(--usage-glass-rim-lit), var(--usage-glass-fill-top));
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 22%),
+    inset 0 0 0 1px var(--usage-glass-rim-dim);
+}
+
+.dark .usage-glass-toggle-active {
+  background: linear-gradient(to bottom, rgb(255 255 255 / 26%), rgb(255 255 255 / 12%));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .usage-glass-shine {
+    transition: none;
+  }
+}
+
+/* Windows: Settings > Accessibility > Visual effects > Transparency effects, and contrast themes. */
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .usage-glass {
+    border: 1px solid var(--border);
+    background: var(--card);
+  }
+
+  .usage-glass-glow,
+  .usage-glass-pane,
+  .usage-glass-shine,
+  .usage-glass-rim {
+    display: none;
+  }
+}

@@ -1,0 +1,331 @@
+{
+  "en": {
+    "46abdabeb96abccd": [
+      [
+        "hours"
+      ],
+      "h"
+    ],
+    "f9f61c5b8fcd3b51": [
+      [
+        "days"
+      ],
+      "d"
+    ],
+    "1908c7f59b082c2b": "7d",
+    "b1965cef3f5cc321": "5h",
+    "e1e1855d69212bbc": [
+      [
+        "used"
+      ],
+      "%"
+    ],
+    "329a7924ba27c9f2": "Show spending by service",
+    "d41529142c4715ce": "Hide spending by service",
+    "f0e934100e621631": "Today",
+    "58038ece37f3e0f4": "1mo",
+    "be72ca9b81844035": "Detailed view",
+    "9d6426f1f7393963": "Compact view",
+    "19d5090a3c233afe": "Show usage as",
+    "89c8207d92134c84": "Show dollars",
+    "5c075fa0b9acf20d": "Show tokens",
+    "843ce22aaab17ee5": "Tok",
+    "c777dcec7fc957e8": [
+      [
+        "tokens"
+      ],
+      " tokens"
+    ],
+    "7afe8aef41dd4c1b": [
+      [
+        "money"
+      ],
+      " · ",
+      [
+        "count"
+      ],
+      " tokens"
+    ],
+    "deaffc62f326e6be": [
+      [
+        "tokens"
+      ],
+      " / ",
+      [
+        "scale"
+      ],
+      " tokens (",
+      [
+        "money"
+      ],
+      ") over 7 days"
+    ],
+    "329f50e5007129d6": [
+      [
+        "tokens"
+      ],
+      " / ",
+      [
+        "scale"
+      ],
+      " tokens over 7 days"
+    ],
+    "b14897f71293afb1": [
+      "At this pace, runs out ",
+      [
+        "when"
+      ],
+      " (~",
+      [
+        "clock"
+      ],
+      ") before reset"
+    ],
+    "937eb23ed44b95a6": [
+      "~",
+      [
+        "perDay"
+      ],
+      "%/day left until reset"
+    ],
+    "bd27a37bf4a432cd": [
+      "Cache saved today: ",
+      [
+        "money"
+      ]
+    ],
+    "7a1e219db6d84954": [
+      "Cache: ",
+      [
+        "tokens"
+      ],
+      " read (",
+      [
+        "percent"
+      ],
+      "%)"
+    ],
+    "3e1131e9bea4bd63": [
+      "Cache: ",
+      [
+        "tokens"
+      ],
+      " read"
+    ],
+    "853e91201ad4b83f": "night",
+    "d91e6ece9f6b6414": "am",
+    "8b670c148a8c4895": "pm",
+    "d92490d3f142de1c": "eve",
+    "719985a9e7b2698d": [
+      [
+        "minutes"
+      ],
+      "m"
+    ],
+    "f886615cc0841b20": [
+      [
+        "hours"
+      ],
+      "h"
+    ],
+    "d0be7318c7ebf6b1": [
+      [
+        "hours"
+      ],
+      "h",
+      [
+        "minutes"
+      ]
+    ],
+    "3219ccbf5b756ddd": [
+      [
+        "days"
+      ],
+      "d"
+    ],
+    "fc797669afb5ad9d": [
+      [
+        "days"
+      ],
+      "d ",
+      [
+        "hours"
+      ],
+      "h"
+    ],
+    "7190b03bdae00e84": [
+      "At this pace, runs out around ",
+      [
+        "clock"
+      ],
+      " before reset"
+    ],
+    "f5a517fb4bad7b56": "blocked",
+    "496c16a2aefe036c": "Opus"
+  },
+  "fr": {
+    "46abdabeb96abccd": [
+      [
+        "hours"
+      ],
+      " h"
+    ],
+    "f9f61c5b8fcd3b51": [
+      [
+        "days"
+      ],
+      " j"
+    ],
+    "1908c7f59b082c2b": "7 j",
+    "b1965cef3f5cc321": "5 h",
+    "e1e1855d69212bbc": [
+      [
+        "used"
+      ],
+      " %"
+    ],
+    "329a7924ba27c9f2": "Afficher les dépenses par service",
+    "d41529142c4715ce": "Masquer les dépenses par service",
+    "f0e934100e621631": "Aujourd’hui",
+    "58038ece37f3e0f4": "1 mois",
+    "be72ca9b81844035": "Vue détaillée",
+    "9d6426f1f7393963": "Vue compacte",
+    "19d5090a3c233afe": "Afficher l’usage en",
+    "89c8207d92134c84": "Afficher en dollars",
+    "5c075fa0b9acf20d": "Afficher en tokens",
+    "843ce22aaab17ee5": "Tok",
+    "c777dcec7fc957e8": [
+      [
+        "tokens"
+      ],
+      " tokens"
+    ],
+    "7afe8aef41dd4c1b": [
+      [
+        "money"
+      ],
+      " · ",
+      [
+        "count"
+      ],
+      " tokens"
+    ],
+    "deaffc62f326e6be": [
+      [
+        "tokens"
+      ],
+      " / ",
+      [
+        "scale"
+      ],
+      " tokens (",
+      [
+        "money"
+      ],
+      ") sur 7 jours"
+    ],
+    "329f50e5007129d6": [
+      [
+        "tokens"
+      ],
+      " / ",
+      [
+        "scale"
+      ],
+      " tokens sur 7 jours"
+    ],
+    "b14897f71293afb1": [
+      "À ce rythme, à court ",
+      [
+        "when"
+      ],
+      " (~",
+      [
+        "clock"
+      ],
+      ") avant la remise à zéro"
+    ],
+    "937eb23ed44b95a6": [
+      "~",
+      [
+        "perDay"
+      ],
+      " % par jour restants jusqu’à la remise à zéro"
+    ],
+    "bd27a37bf4a432cd": [
+      "Cache : ",
+      [
+        "money"
+      ],
+      " économisés"
+    ],
+    "7a1e219db6d84954": [
+      "Cache : ",
+      [
+        "tokens"
+      ],
+      " lus (",
+      [
+        "percent"
+      ],
+      " %)"
+    ],
+    "3e1131e9bea4bd63": [
+      "Cache : ",
+      [
+        "tokens"
+      ],
+      " lus"
+    ],
+    "853e91201ad4b83f": "nuit",
+    "d91e6ece9f6b6414": "matin",
+    "8b670c148a8c4895": "ap.-m.",
+    "d92490d3f142de1c": "soir",
+    "719985a9e7b2698d": [
+      [
+        "minutes"
+      ],
+      "m"
+    ],
+    "f886615cc0841b20": [
+      [
+        "hours"
+      ],
+      "h"
+    ],
+    "d0be7318c7ebf6b1": [
+      [
+        "hours"
+      ],
+      "h",
+      [
+        "minutes"
+      ]
+    ],
+    "3219ccbf5b756ddd": [
+      [
+        "days"
+      ],
+      "j"
+    ],
+    "fc797669afb5ad9d": [
+      [
+        "days"
+      ],
+      "j ",
+      [
+        "hours"
+      ],
+      "h"
+    ],
+    "7190b03bdae00e84": [
+      "À ce rythme, à court vers ",
+      [
+        "clock"
+      ],
+      " avant la remise à zéro"
+    ],
+    "f5a517fb4bad7b56": "bloqué",
+    "496c16a2aefe036c": "Opus"
+  }
+}

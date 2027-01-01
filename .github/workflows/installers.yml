@@ -1,0 +1,61 @@
+# Builds and tests the Windows and Mac installers, and publishes them as the latest release.
+name: Installers
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["windows/**", "mac/**", ".github/workflows/installers.yml"]
+
+concurrency:
+  group: installers
+
+permissions:
+  contents: read
+
+env:
+  DOWNLOADS: ${{ github.server_url }}/${{ github.repository }}/releases/download
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - run: ./windows/test.ps1
+        shell: pwsh
+      - run: ./windows/build.ps1 -Downloads $env:DOWNLOADS -Out out
+        shell: pwsh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: windows, path: out }
+
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - run: bash mac/test.sh
+      - run: bash mac/build.sh "$DOWNLOADS" out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: mac, path: out }
+
+  publish:
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { path: out, merge-multiple: true }
+      - run: |
+          notes="**Windows:** T3-Usage-Monitor-Widget-Setup.exe. **Mac:** T3-Usage-Monitor-Widget.dmg. See the README for the steps."
+          if gh release view installers >/dev/null 2>&1; then
+            gh release upload installers out/* --clobber
+            gh release edit installers --notes "$notes" --latest
+          else
+            gh release create installers out/* --title "T3 Usage Monitor Widget" --notes "$notes" --latest
+          fi
