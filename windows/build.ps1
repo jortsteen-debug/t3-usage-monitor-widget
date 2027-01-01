@@ -7,7 +7,7 @@ $source = Join-Path $build 'Setup.cs'
 $code = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'Setup.cs') -Raw).Replace('@@DOWNLOADS@@', $Downloads)
 [IO.File]::WriteAllText($source, $code, [Text.UTF8Encoding]::new($true))
 $exe = Join-Path (Resolve-Path $Out) 'T3-Usage-Monitor-Widget-Setup.exe'
-$references = 'System', 'System.Core', 'System.Drawing', 'System.Windows.Forms', 'System.IO.Compression', 'System.IO.Compression.FileSystem' | ForEach-Object { "/r:$_.dll" }
+$references = 'System', 'System.Core', 'System.Drawing', 'System.Windows.Forms', 'System.Web.Extensions', 'System.IO.Compression', 'System.IO.Compression.FileSystem' | ForEach-Object { "/r:$_.dll" }
 & "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /optimize+ "/win32icon:$(Join-Path $PSScriptRoot 'icon.ico')" "/out:$exe" @references $source
 if ($LASTEXITCODE -ne 0) { throw 'Compiling failed.' }
 "$exe ($([math]::Round((Get-Item $exe).Length / 1KB)) KB)"

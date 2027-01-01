@@ -3,6 +3,10 @@ name: Installers
 
 on:
   workflow_dispatch:
+    inputs:
+      t3-version:
+        description: "Also test the published card with this T3 Code version on a Mac"
+        default: ""
   push:
     branches: [main]
     paths: ["windows/**", "mac/**", ".github/workflows/installers.yml"]
@@ -35,12 +39,17 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - run: bash mac/test.sh
+      - if: inputs.t3-version != ''
+        run: bash mac/test-real.sh "$DOWNLOADS" "$VERSION"
+        env:
+          VERSION: ${{ inputs.t3-version }}
       - run: bash mac/build.sh "$DOWNLOADS" out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: mac, path: out }
 
   publish:
     needs: [windows, mac]
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

@@ -35,7 +35,7 @@ struct ContentView: View {
   @State private var busy = false
   @State private var done = false
   @State private var failed = false
-  @State private var message = "Downloadt ongeveer 80 MB en gebruikt 160 MB schijfruimte."
+  @State private var message = "Downloadt ongeveer 11 MB en gebruikt ongeveer 34 MB schijfruimte."
 
   private var installed: Bool { FileManager.default.fileExists(atPath: folder + "/installed.txt") }
 
