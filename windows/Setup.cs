@@ -246,8 +246,11 @@ internal static class Widget
     private static IEnumerable<string> List(string folder)
     {
         foreach (string path in Directory.GetFiles(folder, "*", SearchOption.AllDirectories))
-        using (FileStream file = File.OpenRead(path))
-            yield return Hash(file) + "  " + path.Substring(folder.Length + 1).Replace('\\', '/');
+        {
+            string hash;
+            using (FileStream file = File.OpenRead(path)) hash = Hash(file); // closed before the file is moved
+            yield return hash + "  " + path.Substring(folder.Length + 1).Replace('\\', '/');
+        }
     }
 
     public static string Hash(Stream content)
