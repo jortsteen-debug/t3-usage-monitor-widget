@@ -29,7 +29,7 @@ Je hebt alleen T3 Code Desktop nodig. De installer downloadt ongeveer 80 MB en g
 
 ## Updates
 
-De widget kijkt elke 15 minuten of T3 Code is bijgewerkt en downloadt dan de passende kaart. T3 Code herlaadt daarna zijn venster. Is er voor een nieuwe versie nog geen kaart, dan blijft de vorige staan. GitHub bouwt de kaart voor de twee nieuwste stabiele versies en de drie nieuwste nightlies.
+De widget kijkt elke 15 minuten of T3 Code is bijgewerkt en downloadt dan de passende kaart. T3 Code herlaadt daarna zijn venster. Is er voor een nieuwe versie nog geen kaart, dan blijft de vorige staan. GitHub bouwt de kaart voor nieuwe stabiele versies en de nieuwste nightlies, vanaf T3 Code 0.1.18.
 
 ## Verwijderen
 
