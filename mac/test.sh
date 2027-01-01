@@ -36,6 +36,18 @@ publish two
 check "updates" bash "$target/widget.sh" update "$target"
 check "has the new page" grep -qx two "$target/frontend/index.html"
 check "removes old files" test ! -e "$target/frontend/assets/one.js"
+if [[ "${CI:-}" == true ]]; then # only a throwaway machine gets the background updater
+  mkdir -p "$HOME/Applications"
+  cp -R "$T3_APP" "$HOME/Applications/"
+  check "turns on automatic updates" bash "$target/widget.sh" install "$target" --auto-update
+  sleep 3
+  publish two-auto
+  launchctl kickstart "gui/$(id -u)/dev.t3-usage-monitor-widget.update"
+  for _ in {1..30}; do grep -qx two-auto "$target/frontend/index.html" && break; sleep 1; done
+  check "updates in the background" grep -qx two-auto "$target/frontend/index.html"
+  publish two
+  check "updates again" bash "$target/widget.sh" update "$target"
+fi
 echo 0000 >"$site/frontend.zip.sha256"
 check "refuses a damaged download" refuses bash "$target/widget.sh" update "$target"
 check "keeps the working card" grep -qx two "$target/frontend/index.html"
