@@ -16,7 +16,7 @@ before="$(free)"
 bash "$temp/widget.sh" install "$temp/widget" | tee "$temp/log"
 sleep 5
 echo "Disk space used: $(((before - $(free)) / 1000)) MB; files: $(find "$temp/widget/frontend" -type f | wc -l)"
-if grep -q "Alles downloaden" "$temp/log"; then echo "FAIL the files of T3 Code were not used"; exit 1; fi
+if grep -q "Downloading everything" "$temp/log"; then echo "FAIL the files of T3 Code were not used"; exit 1; fi
 curl -fsSL "$1/t3-v$2/card.tar.xz" | tar -xJf - -C "$temp" files.txt
 (cd "$temp/widget/frontend" && shasum -a 256 -c "$temp/files.txt" >/dev/null)
 echo "ok   every file matches"

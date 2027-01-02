@@ -35,7 +35,7 @@ struct ContentView: View {
   @State private var busy = false
   @State private var done = false
   @State private var failed = false
-  @State private var message = "Downloadt ongeveer 11 MB en gebruikt ongeveer 34 MB schijfruimte."
+  @State private var message = "Downloads about 11 MB and uses about 34 MB of disk space."
 
   private var installed: Bool { FileManager.default.fileExists(atPath: folder + "/installed.txt") }
 
@@ -43,28 +43,28 @@ struct ContentView: View {
     VStack(alignment: .leading, spacing: 16) {
       VStack(alignment: .leading, spacing: 4) {
         Text(appName).font(.title2.bold())
-        Text(version.map { "Je verbruik en limieten in de zijbalk van T3 Code \($0)." } ?? "T3 Code is niet gevonden in de map Apps.")
+        Text(version.map { "Your usage and limits in the sidebar of T3 Code \($0)." } ?? "T3 Code was not found in the Applications folder.")
           .foregroundStyle(.secondary)
       }
       HStack {
         Text((folder as NSString).abbreviatingWithTildeInPath)
           .lineLimit(1).truncationMode(.middle)
           .frame(maxWidth: .infinity, alignment: .leading)
-        Button("Wijzigen…", action: chooseFolder)
+        Button("Change…", action: chooseFolder)
       }
-      Toggle("Automatisch bijwerken als T3 Code wordt bijgewerkt", isOn: $autoUpdate)
+      Toggle("Update automatically when T3 Code is updated", isOn: $autoUpdate)
       Text(message)
         .foregroundStyle(failed ? Color.red : Color.primary)
         .fixedSize(horizontal: false, vertical: true)
         .frame(minHeight: 50, alignment: .topLeading)
       HStack {
-        if installed && !done { Button("Verwijderen", action: uninstall) }
+        if installed && !done { Button("Uninstall", action: uninstall) }
         Spacer()
         if busy { ProgressView().controlSize(.small) }
         if done {
-          Button("Pad kopiëren", action: copyPath)
+          Button("Copy Path", action: copyPath)
         } else {
-          Button("Installeren", action: install).keyboardShortcut(.defaultAction).disabled(version == nil)
+          Button("Install", action: install).keyboardShortcut(.defaultAction).disabled(version == nil)
         }
       }
     }
@@ -82,7 +82,7 @@ struct ContentView: View {
     panel.canChooseDirectories = true
     panel.canChooseFiles = false
     panel.canCreateDirectories = true
-    panel.prompt = "Kies"
+    panel.prompt = "Choose"
     guard panel.runModal() == .OK, let url = panel.url else { return }
     folder = url.lastPathComponent == appName ? url.path : url.appendingPathComponent(appName).path
   }
@@ -93,21 +93,21 @@ struct ContentView: View {
   }
 
   private func install() {
-    run(["install", folder] + (autoUpdate ? ["--auto-update"] : []), busyText: "Downloaden en installeren…") {
+    run(["install", folder] + (autoUpdate ? ["--auto-update"] : []), busyText: "Downloading and installing…") {
       done = true
       copyPath()
-      message = "Klaar! Nog één stap, in T3 Code: kies View › Use Custom Frontend…, plak het gekopieerde pad en kies Trust and Use."
+      message = "Done! One more step, in T3 Code: choose View › Use Custom Frontend…, paste the copied path and choose Trust and Use."
     }
   }
 
   private func uninstall() {
     let alert = NSAlert()
-    alert.messageText = "Widget verwijderen?"
-    alert.informativeText = "Kies eerst in T3 Code: View › Restore Bundled Frontend."
-    alert.addButton(withTitle: "Verwijderen")
-    alert.addButton(withTitle: "Annuleren")
+    alert.messageText = "Uninstall the widget?"
+    alert.informativeText = "First, in T3 Code, choose View › Restore Bundled Frontend."
+    alert.addButton(withTitle: "Uninstall")
+    alert.addButton(withTitle: "Cancel")
     guard alert.runModal() == .alertFirstButtonReturn else { return }
-    run(["uninstall", folder], busyText: "Verwijderen…") { message = "De widget is verwijderd." }
+    run(["uninstall", folder], busyText: "Uninstalling…") { message = "The widget was uninstalled." }
   }
 
   private func run(_ arguments: [String], busyText: String, success: @escaping () -> Void) {
@@ -119,7 +119,7 @@ struct ContentView: View {
       busy = false
       failed = result.status != 0
       if failed {
-        message = result.output.split(separator: "\n").last.map(String.init) ?? "Er ging iets mis."
+        message = result.output.split(separator: "\n").last.map(String.init) ?? "Something went wrong."
       } else {
         success()
       }

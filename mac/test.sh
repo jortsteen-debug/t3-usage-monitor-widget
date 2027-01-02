@@ -7,7 +7,7 @@ server=""
 trap '[[ -z "$server" ]] || kill "$server"; rm -rf "$temp"' EXIT
 version=1.2.3
 site="$temp/site/t3-v$version"
-target="$temp/Test map & meer"
+target="$temp/Test folder & more"
 mkdir -p "$site" "$temp/T3 Code.app/Contents"
 mkdir -p "$temp/T3 Code.app/Contents/Resources"
 /usr/libexec/PlistBuddy -c "Add CFBundleShortVersionString string $version" "$temp/T3 Code.app/Contents/Info.plist" >/dev/null

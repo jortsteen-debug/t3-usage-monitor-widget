@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $uninstall = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
 if (Test-Path "$uninstall\T3UsageMonitorWidget") { throw 'The widget is installed here; this test would remove it.' }
 $temp = Join-Path ([IO.Path]::GetTempPath()) "t3-widget-test-$(Get-Random)"
-$target = Join-Path $temp 'Test map & meer'
+$target = Join-Path $temp 'Test folder & more'
 $site = Join-Path $temp 'site'
 $null = New-Item -ItemType Directory -Force -Path $site
 $auto = $env:CI -eq 'true'   # only a throwaway machine gets the scheduled task

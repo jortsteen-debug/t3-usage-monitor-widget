@@ -22,7 +22,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("T3 Usage Monitor Widget")]
 [assembly: AssemblyProduct("T3 Usage Monitor Widget")]
-[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 
 internal sealed class WidgetException : Exception
@@ -168,10 +168,10 @@ internal static class Widget
     public static bool Update(string folder, Action<string, int> report)
     {
         T3App app = FindApp();
-        if (app == null) throw new WidgetException("T3 Code is niet geïnstalleerd op deze pc.");
+        if (app == null) throw new WidgetException("T3 Code is not installed on this PC.");
         string url = Downloads + "/t3-v" + app.Version + "/";
 
-        report("Kaart voor T3 Code " + app.Version + " zoeken...", 0);
+        report("Looking for the card for T3 Code " + app.Version + "...", 0);
         string expected = DownloadHash(url + "card.tar.xz");
         if (expected == null) return false;
 
@@ -190,7 +190,7 @@ internal static class Widget
             string archive = Path.Combine(temp, "card.tar.xz");
             Download(url + "card.tar.xz", archive, expected, report);
 
-            report("Installeren...", 100);
+            report("Installing...", 100);
             string card = Path.Combine(temp, "card");
             string fresh = Path.Combine(temp, "new");
             Directory.CreateDirectory(card);
@@ -203,11 +203,11 @@ internal static class Widget
                 string zip = Path.Combine(temp, "frontend.zip");
                 string all = Path.Combine(temp, "all");
                 Download(url + "frontend.zip", zip, DownloadHash(url + "frontend.zip"), report);
-                report("Installeren...", 100);
+                report("Installing...", 100);
                 ZipFile.ExtractToDirectory(zip, all);
-                if (!Collect(all, List(all), t3, fresh)) throw new WidgetException("De download is onvolledig.");
+                if (!Collect(all, List(all), t3, fresh)) throw new WidgetException("The download is incomplete.");
             }
-            if (!File.Exists(Path.Combine(fresh, "index.html"))) throw new WidgetException("De download is onvolledig.");
+            if (!File.Exists(Path.Combine(fresh, "index.html"))) throw new WidgetException("The download is incomplete.");
             Replace(fresh, frontend);
             File.WriteAllText(stampFile, stamp);
         }
@@ -272,7 +272,7 @@ internal static class Widget
             {
                 var response = error.Response as HttpWebResponse;
                 if (response != null && response.StatusCode == HttpStatusCode.NotFound) return null;
-                throw new WidgetException("Geen verbinding met GitHub. Controleer je internet en probeer het opnieuw.");
+                throw new WidgetException("Can't reach GitHub. Check your internet connection and try again.");
             }
         }
     }
@@ -284,13 +284,13 @@ internal static class Widget
             int last = -1;
             client.DownloadProgressChanged += (s, e) =>
             {
-                if (Interlocked.Exchange(ref last, e.ProgressPercentage) != e.ProgressPercentage) report("Downloaden...", e.ProgressPercentage);
+                if (Interlocked.Exchange(ref last, e.ProgressPercentage) != e.ProgressPercentage) report("Downloading...", e.ProgressPercentage);
             };
             try { client.DownloadFileTaskAsync(new Uri(url), target).GetAwaiter().GetResult(); }
-            catch (WebException) { throw new WidgetException("Downloaden is mislukt. Controleer je internet en probeer het opnieuw."); }
+            catch (WebException) { throw new WidgetException("The download failed. Check your internet connection and try again."); }
         }
         using (FileStream file = File.OpenRead(target))
-            if (Hash(file) != expected) throw new WidgetException("De download is beschadigd. Probeer het opnieuw.");
+            if (Hash(file) != expected) throw new WidgetException("The download is damaged. Please try again.");
     }
 
     /// Assets first, index.html last: T3 Code reloads its window when index.html changes.
@@ -324,9 +324,9 @@ internal static class Widget
     public static void Install(string folder, bool autoUpdate, Action<string, int> report)
     {
         try { Directory.CreateDirectory(folder); }
-        catch (Exception) { throw new WidgetException("In deze map kan niet worden geschreven. Kies een andere map."); }
+        catch (Exception) { throw new WidgetException("Can't write to this folder. Choose another one."); }
         if (!Update(folder, report))
-            throw new WidgetException("Voor jouw versie van T3 Code is de kaart nog niet klaar. Probeer het over een uur opnieuw.");
+            throw new WidgetException("The card isn't ready for your version of T3 Code yet. Try again in an hour.");
 
         string self = Application.ExecutablePath;
         if (!string.Equals(self, Exe(folder), StringComparison.OrdinalIgnoreCase)) File.Copy(self, Exe(folder), true);
@@ -334,7 +334,7 @@ internal static class Widget
         using (RegistryKey key = Registry.CurrentUser.CreateSubKey(UninstallKey))
         {
             key.SetValue("DisplayName", Name);
-            key.SetValue("DisplayVersion", "1.1.0");
+            key.SetValue("DisplayVersion", "1.2.0");
             key.SetValue("DisplayIcon", Exe(folder));
             key.SetValue("InstallLocation", folder);
             key.SetValue("UninstallString", "\"" + Exe(folder) + "\" --uninstall");
@@ -351,7 +351,7 @@ internal static class Widget
     {
         string xml = @"<?xml version=""1.0"" encoding=""UTF-16""?>
 <Task version=""1.2"" xmlns=""http://schemas.microsoft.com/windows/2004/02/mit/task"">
-  <RegistrationInfo><Description>Werkt de T3 Usage Monitor Widget bij wanneer T3 Code is bijgewerkt.</Description></RegistrationInfo>
+  <RegistrationInfo><Description>Updates the T3 Usage Monitor Widget when T3 Code was updated.</Description></RegistrationInfo>
   <Triggers><TimeTrigger>
     <Repetition><Interval>PT15M</Interval></Repetition>
     <StartBoundary>" + DateTime.Now.AddMinutes(15).ToString("s") + @"</StartBoundary>
@@ -374,7 +374,7 @@ internal static class Widget
         try
         {
             if (Run("schtasks.exe", "/create /f /tn \"" + TaskName + "\" /xml \"" + file + "\"") != 0)
-                throw new WidgetException("De kaart is geïnstalleerd, maar automatisch bijwerken kon niet worden aangezet.");
+                throw new WidgetException("The card is installed, but automatic updates could not be turned on.");
         }
         finally { File.Delete(file); }
     }
@@ -436,8 +436,8 @@ internal static class Program
         if (args.Contains("--uninstall"))
         {
             if (!silent && MessageBox.Show(
-                "Kies eerst in T3 Code: Alt > View > Restore Bundled Frontend.\n\nDaarna op OK klikken om de widget te verwijderen.",
-                Widget.Name + " verwijderen", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return 1;
+                "First, in T3 Code, choose Alt > View > Restore Bundled Frontend.\n\nThen click OK to uninstall the widget.",
+                "Uninstall " + Widget.Name, MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return 1;
             try { Widget.Uninstall(own); return 0; }
             catch (Exception error) { return Report(error, silent); }
         }
@@ -510,35 +510,35 @@ internal sealed class SetupForm : Form
         Controls.Add(new Label { Text = Widget.Name, Font = new Font("Segoe UI Semibold", 15f), Location = new Point(21, 18), AutoSize = true });
         Controls.Add(new Label
         {
-            Text = version == null ? "T3 Code is niet gevonden. Installeer eerst T3 Code." : "Je verbruik en limieten in de zijbalk van T3 Code " + version + ".",
+            Text = version == null ? "T3 Code was not found. Install T3 Code first." : "Your usage and limits in the sidebar of T3 Code " + version + ".",
             ForeColor = version == null ? Color.Firebrick : Color.DimGray,
             Location = new Point(23, 52),
             AutoSize = true
         });
 
-        Controls.Add(new Label { Text = "Installeren in", Location = new Point(23, 92), AutoSize = true });
+        Controls.Add(new Label { Text = "Install in", Location = new Point(23, 92), AutoSize = true });
         _folder.Text = folder;
         _folder.ReadOnly = true;
         _folder.BackColor = Color.White;
         _folder.SetBounds(26, 114, 366, 25);
-        _browse.Text = "Wijzigen...";
+        _browse.Text = "Change...";
         _browse.SetBounds(400, 112, 96, 29);
         _browse.Click += (s, e) => ChooseFolder();
 
-        _autoUpdate.Text = "Automatisch bijwerken als T3 Code wordt bijgewerkt";
+        _autoUpdate.Text = "Update automatically when T3 Code is updated";
         _autoUpdate.Checked = true;
         _autoUpdate.SetBounds(26, 152, 470, 24);
 
-        _status.Text = "Downloadt ongeveer 11 MB en gebruikt ongeveer 34 MB schijfruimte.";
+        _status.Text = "Downloads about 11 MB and uses about 34 MB of disk space.";
         _status.ForeColor = Color.DimGray;
         _status.SetBounds(23, 188, 474, 42);
         _progress.SetBounds(26, 232, 470, 8);
 
-        _install.Text = "Installeren";
+        _install.Text = "Install";
         _install.Enabled = version != null;
         _install.SetBounds(282, 266, 110, 32);
         _install.Click += async (s, e) => { if (_done) CopyPath(); else await Install(); };
-        _close.Text = "Annuleren";
+        _close.Text = "Cancel";
         _close.SetBounds(400, 266, 96, 32);
         _close.Click += (s, e) => Close();
 
@@ -558,15 +558,15 @@ internal sealed class SetupForm : Form
 
     private void ChooseFolder()
     {
-        using (var dialog = new FolderBrowserDialog { Description = "Kies waar de map \"" + Widget.Name + "\" moet komen." })
+        using (var dialog = new FolderBrowserDialog { Description = "Choose where to put the folder \"" + Widget.Name + "\"." })
             if (dialog.ShowDialog(this) == DialogResult.OK)
                 _folder.Text = Path.GetFileName(dialog.SelectedPath) == Widget.Name ? dialog.SelectedPath : Path.Combine(dialog.SelectedPath, Widget.Name);
     }
 
     private void CopyPath()
     {
-        try { Clipboard.SetText(Widget.Frontend(_folder.Text)); _install.Text = "Gekopieerd"; }
-        catch (ExternalException) { _install.Text = "Pad kopiëren"; } // another program holds the clipboard
+        try { Clipboard.SetText(Widget.Frontend(_folder.Text)); _install.Text = "Copied"; }
+        catch (ExternalException) { _install.Text = "Copy path"; } // another program holds the clipboard
     }
 
     private async Task Install()
@@ -582,7 +582,7 @@ internal sealed class SetupForm : Form
                 (text, percent) => ((IProgress<KeyValuePair<string, int>>)progress).Report(new KeyValuePair<string, int>(text, percent))));
         }
         catch (WidgetException failure) { error = failure.Message; }
-        catch (Exception failure) { error = "Installeren is mislukt: " + failure.Message; }
+        catch (Exception failure) { error = "The installation failed: " + failure.Message; }
         SetRunning(false);
 
         _status.ForeColor = error == null ? Color.Black : Color.Firebrick;
@@ -590,8 +590,8 @@ internal sealed class SetupForm : Form
         _done = true;
         _progress.Value = 100;
         _browse.Enabled = _autoUpdate.Enabled = false;
-        _status.Text = "Klaar! Nog één stap, in T3 Code: druk op Alt, kies View > Use Custom Frontend..., plak het gekopieerde pad en kies Trust and Use.";
-        _close.Text = "Sluiten";
+        _status.Text = "Done! One more step, in T3 Code: press Alt, choose View > Use Custom Frontend..., paste the copied path and choose Trust and Use.";
+        _close.Text = "Close";
         CopyPath();
     }
 

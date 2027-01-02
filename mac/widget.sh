@@ -33,10 +33,10 @@ find_version() {
 # download <url> <file>: checks the file against its published SHA-256.
 download() {
   local expected actual
-  expected="$(curl -fsSL --retry 2 --connect-timeout 20 "$1.sha256" | tr -d '[:space:]')" || fail "Downloaden is mislukt."
-  curl -fsSL --retry 2 --connect-timeout 20 -o "$2" "$1" || fail "Downloaden is mislukt."
+  expected="$(curl -fsSL --retry 2 --connect-timeout 20 "$1.sha256" | tr -d '[:space:]')" || fail "The download failed."
+  curl -fsSL --retry 2 --connect-timeout 20 -o "$2" "$1" || fail "The download failed."
   actual="$(shasum -a 256 "$2" | cut -d' ' -f1)"
-  [[ "$actual" == "$expected" ]] || fail "De download is beschadigd. Probeer het opnieuw."
+  [[ "$actual" == "$expected" ]] || fail "The download is damaged. Please try again."
 }
 
 # collect <T3 Code app> <card> <new>: adds the files that T3 Code already has to the downloaded ones.
@@ -117,27 +117,27 @@ replace() {
 # Returns 0 when the card is up to date or updated, 3 when there is no build for this version yet.
 update() {
   local dir="$1" app version url expected status source target
-  version="$(find_version)" || fail "T3 Code staat niet in de map Apps."
+  version="$(find_version)" || fail "T3 Code is not in the Applications folder."
   app="$(find_app)"
   url="$DOWNLOADS/t3-v$version"
   TEMP="$(mktemp -d "$dir/.download.XXXXXX")"
   trap 'rm -rf "$TEMP"' EXIT
 
   status="$(curl -sSL --retry 2 --connect-timeout 20 -o "$TEMP/sha" -w '%{http_code}' "$url/card.tar.xz.sha256")" ||
-    fail "Geen verbinding met GitHub. Controleer je internet."
+    fail "Can't reach GitHub. Check your internet connection."
   [[ "$status" == 404 ]] && return 3
-  [[ "$status" == 200 ]] || fail "GitHub gaf een fout ($status). Probeer het later opnieuw."
+  [[ "$status" == 200 ]] || fail "GitHub returned an error ($status). Try again later."
   expected="$(tr -d '[:space:]' <"$TEMP/sha")"
   if [[ "$(cat "$dir/installed.txt" 2>/dev/null)" == "$version $expected" && -f "$dir/frontend/index.html" ]]; then
     return 0
   fi
 
-  echo "Kaart voor T3 Code $version downloaden..."
+  echo "Downloading the card for T3 Code $version..."
   download "$url/card.tar.xz" "$TEMP/card.tar.xz"
   mkdir "$TEMP/card"
   tar -xJf "$TEMP/card.tar.xz" -C "$TEMP/card"
   if ! collect "$app" "$TEMP/card" "$TEMP/card/files" 2>"$TEMP/reason"; then
-    echo "Alles downloaden: $(cat "$TEMP/reason")"
+    echo "Downloading everything: $(cat "$TEMP/reason")"
     rm -rf "$TEMP/card"
     mkdir -p "$TEMP/card"
     : >"$TEMP/card/shared"
@@ -145,8 +145,8 @@ update() {
     ditto -xk "$TEMP/frontend.zip" "$TEMP/card/files"
   fi
 
-  echo "Kaart installeren..."
-  [[ -f "$TEMP/card/files/index.html" ]] || fail "De download is onvolledig."
+  echo "Installing the card..."
+  [[ -f "$TEMP/card/files/index.html" ]] || fail "The download is incomplete."
   ditto --hfsCompression "$TEMP/card/files" "$TEMP/new"
   # Clones share their disk space with T3 Code; on another disk cp makes normal copies.
   while IFS= read -r -d '' source && IFS= read -r -d '' target; do
@@ -188,18 +188,18 @@ start_agent() {
   <key>StandardErrorPath</key><string>$(xml "$1/update.log")</string>
 </dict></plist>
 PLIST
-  launchctl bootstrap "gui/$(id -u)" "$AGENT" || fail "Automatisch bijwerken kon niet worden aangezet."
+  launchctl bootstrap "gui/$(id -u)" "$AGENT" || fail "Automatic updates could not be turned on."
 }
 
 command="${1:-}"
 dir="${2:-}"
 case "$command" in
-  version) find_version || fail "T3 Code staat niet in de map Apps." ;;
+  version) find_version || fail "T3 Code is not in the Applications folder." ;;
   install)
-    [[ -n "$dir" ]] || fail "Geen map gekozen."
+    [[ -n "$dir" ]] || fail "No folder chosen."
     mkdir -p "$dir"
     run_update "$dir"
-    [[ $result != 3 ]] || fail "Voor jouw versie van T3 Code is de kaart nog niet klaar. Probeer het over een uur opnieuw."
+    [[ $result != 3 ]] || fail "The card isn't ready for your version of T3 Code yet. Try again in an hour."
     [[ $result == 0 ]] || exit 1
     [[ "$0" -ef "$dir/widget.sh" ]] || cp "$0" "$dir/widget.sh"
     if [[ "${3:-}" == --auto-update ]]; then start_agent "$dir"; else stop_agent; fi
@@ -217,5 +217,5 @@ case "$command" in
     rm -rf "${dir:?}/frontend" "$dir/installed.txt" "$dir/update.log" "$dir/widget.sh"
     rmdir "$dir" 2>/dev/null || true
     ;;
-  *) fail "Gebruik: widget.sh version | install <map> [--auto-update] | update <map> | uninstall <map>" ;;
+  *) fail "Usage: widget.sh version | install <folder> [--auto-update] | update <folder> | uninstall <folder>" ;;
 esac

@@ -10,21 +10,21 @@ Today's usage and your limits per provider, always visible in the sidebar of [T3
 
 ## Install
 
-You only need T3 Code Desktop, version 0.1.18 or newer. The installer downloads about 11 MB and uses about 34 MB of disk space. The installer is in Dutch; the button names are given below.
+You only need T3 Code Desktop, version 0.1.18 or newer. The installer downloads about 11 MB and uses about 34 MB of disk space.
 
 **[Download the latest version](../../releases/latest)**
 
 ### Windows
 
 1. Open `T3-Usage-Monitor-Widget-Setup.exe`. Windows may warn you because the app is not signed: choose **More info → Run anyway**.
-2. Choose a folder and click **Installeren** (Install).
+2. Choose a folder and click **Install**.
 3. In T3 Code, press **Alt**, choose **View → Use Custom Frontend…**, paste the copied path and choose **Trust and Use**.
 
 ### Mac (macOS 13 or newer)
 
 1. Open `T3-Usage-Monitor-Widget.dmg`, drag the app to **Applications** and open it.
 2. macOS blocks it the first time because the app is not notarized by Apple. Go to **System Settings → Privacy & Security** and choose **Open Anyway**.
-3. Click **Installeren** (Install).
+3. Click **Install**.
 4. In T3 Code, choose **View → Use Custom Frontend…**, paste the copied path and choose **Trust and Use**.
 
 ## Updates
@@ -44,7 +44,7 @@ T3 Code can only load a complete interface, not a single extra part. The widget 
 First choose **View → Restore Bundled Frontend** in T3 Code.
 
 - **Windows:** Settings → Apps → T3 Usage Monitor Widget → Uninstall.
-- **Mac:** open the app, click **Verwijderen** (Uninstall) and move the app to the Trash.
+- **Mac:** open the app, click **Uninstall** and move the app to the Trash.
 
 ## Security
 
