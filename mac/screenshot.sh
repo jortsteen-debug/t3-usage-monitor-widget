@@ -13,7 +13,8 @@ sw_vers -productVersion
 swiftc --version 2>&1 | head -1
 
 for look in light dark; do
-  if [[ $look == dark ]]; then defaults write -g AppleInterfaceStyle Dark; else defaults delete -g AppleInterfaceStyle 2>/dev/null || true; fi
+  dark=false; [[ $look == light ]] || dark=true
+  osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to $dark" || echo "Can't switch to $look."
   open -n --env "T3_APP=$fake" "$app"
   sleep 6
   pid="$(pgrep -f "$app/Contents/MacOS/widget")" # still running: it did not crash
