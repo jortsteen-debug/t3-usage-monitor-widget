@@ -77,9 +77,22 @@ const NO_RESET = "–";
 const MAX_RUN_OUT_LABELS = 2;
 const USED_ALERT_PERCENT = 90;
 const RUN_OUT_MIN_USED = 15;
-/** Run-out warning thresholds: weekly windows wait a day, 5-hour windows half an hour. */
-const WEEKLY_RUN_OUT = { minElapsedMs: 24 * 60 * 60_000, urgentMs: 24 * 60 * 60_000 };
-const SESSION_RUN_OUT = { minElapsedMs: 30 * 60_000, urgentMs: 60 * 60_000 };
+/**
+ * Run-out warning thresholds: weekly windows wait a day, 5-hour windows half an hour. Running out
+ * less than `minLeadMs` before the reset is no warning: it would come and go with every minute.
+ */
+const WEEKLY_RUN_OUT = {
+  minElapsedMs: 24 * 60 * 60_000,
+  urgentMs: 24 * 60 * 60_000,
+  minLeadMs: 6 * 60 * 60_000,
+};
+const SESSION_RUN_OUT = {
+  minElapsedMs: 30 * 60_000,
+  urgentMs: 60 * 60_000,
+  minLeadMs: 15 * 60_000,
+};
+/** Right after a reset a few messages say little about the rest of the window. */
+const MIN_PROJECTION_ELAPSED_PERCENT = 10;
 
 function usedPercentOf(window: LimitPoolWindow): number {
   return 100 - Math.max(0, Math.min(100, Math.round(window.remainingPercent)));
@@ -118,7 +131,8 @@ function defaultWindowMinutes(kind: LimitPoolWindow["kind"]): number | undefined
 
 function windowElapsedPercent(window: LimitPoolWindow, now: number): number | null {
   if (isExpired(window, now)) return null;
-  if (window.paceRemainingPercent !== null) {
+  // Several accounts reset at different times; T3 Code already averages them, in whole percents.
+  if (window.members.length > 1 && window.paceRemainingPercent !== null) {
     return Math.max(0, Math.min(100, 100 - window.paceRemainingPercent));
   }
   const next = nextResetOf(window, now);
@@ -128,6 +142,13 @@ function windowElapsedPercent(window: LimitPoolWindow, now: number): number | nu
   const leftMs = next.at - now;
   if (leftMs > spanMs) return null;
   return Math.max(0, Math.min(100, ((spanMs - leftMs) / spanMs) * 100));
+}
+
+/** The percentage this window ends at if its pace so far continues, or null when it's too early. */
+function projectedPercentOf(window: LimitPoolWindow, used: number, now: number): number | null {
+  const elapsed = windowElapsedPercent(window, now);
+  if (elapsed === null || elapsed < MIN_PROJECTION_ELAPSED_PERCENT) return null;
+  return Math.min(100, (used / elapsed) * 100);
 }
 
 type TimestampFormat = Parameters<typeof formatShortTimestamp>[1];
@@ -150,7 +171,7 @@ function runOutOf(window: LimitPoolWindow, used: number, now: number): RunOut | 
   const elapsedMs = spanMs - (next.at - now);
   if (elapsedMs < rule.minElapsedMs || used < RUN_OUT_MIN_USED || used >= 100) return null;
   const runOutAt = now + ((100 - used) / used) * elapsedMs;
-  if (runOutAt >= next.at) return null;
+  if (next.at - runOutAt < rule.minLeadMs) return null;
   return { at: runOutAt, urgent: runOutAt - now <= rule.urgentMs, session };
 }
 
@@ -478,7 +499,7 @@ function WindowRow({
   const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
   const used = usedPercentOf(window);
   const remaining = 100 - used;
-  const elapsed = windowElapsedPercent(window, now);
+  const projected = projectedPercentOf(window, used, now);
   const runOut = runOutOf(window, used, now);
   const short = windowShortLabel(window, scoped, gt);
   // Resets are sorted by time but not filtered: a stale account can sit first.
@@ -541,7 +562,7 @@ function WindowRow({
         ) : (
           <span className="truncate text-muted-foreground tabular-nums">{short}</span>
         )}
-        <LimitBar used={used} elapsed={elapsed} color={color} />
+        <LimitBar used={used} projected={projected} color={color} />
         <span className="flex shrink-0 items-center gap-1.5">
           <LimitValue
             used={showsWeekly ? weeklyUsed : used}
@@ -560,8 +581,8 @@ function WindowRow({
   );
 }
 
-/** Margin hatching: a lighter stripe of the provider's own color, since the margin is still its limit. */
-function marginHatch(color: string): string {
+/** Forecast hatching: a lighter stripe of the provider's own color, since it's not used yet. */
+function forecastHatch(color: string): string {
   const stripe = `color-mix(in srgb, ${color} 55%, transparent)`;
   const gap = `color-mix(in srgb, ${color} 15%, transparent)`;
   return `repeating-linear-gradient(-45deg, ${stripe} 0 2px, ${gap} 2px 5px)`;
@@ -570,19 +591,19 @@ function marginHatch(color: string): string {
 function LimitBar({
   used,
   color,
-  elapsed = null,
+  projected = null,
   compact = false,
 }: {
   readonly used: number;
   readonly color: string;
-  readonly elapsed?: number | null;
+  readonly projected?: number | null;
   readonly compact?: boolean;
 }) {
-  // The solid bar is always what was used. Hatching in a lighter provider color after it marks the
-  // margin up to an even pace; running ahead draws nothing, the provider line says when it would
-  // block instead. Both ends are rounded like a full bar: the hatching runs from 0 under the
-  // solid bar, so the solid bar's rounded tip sits cleanly on it.
-  const margin = elapsed !== null && elapsed > used + 1 ? elapsed : 0;
+  // The solid bar is always what was used. Hatching in a lighter provider color after it runs to
+  // where this pace ends up at the reset; a full track means the limit runs out before that.
+  // Both ends are rounded like a full bar: the hatching runs from 0 under the solid bar, so the
+  // solid bar's rounded tip sits cleanly on it.
+  const forecast = projected !== null && projected > used + 1 ? projected : 0;
 
   // A fill as wide as its track renders a pixel short at fractional zoom: a full bar paints the
   // track itself instead.
@@ -596,10 +617,10 @@ function LimitBar({
           : "usage-glass-track relative block h-[6px] shrink-0 transform-gpu overflow-hidden rounded-full"
       }
     >
-      {margin > 0 ? (
+      {forecast > 0 ? (
         <span
           className="absolute inset-y-0 left-0 rounded-full"
-          style={{ width: `${margin}%`, backgroundImage: marginHatch(color) }}
+          style={{ width: `${forecast}%`, backgroundImage: forecastHatch(color) }}
         />
       ) : null}
       {full ? <span className="usage-glass-liquid absolute inset-0 rounded-full" /> : null}
@@ -660,7 +681,7 @@ function CompactLimitRow({
     return {
       window,
       used,
-      elapsed: windowElapsedPercent(window, now),
+      projected: projectedPercentOf(window, used, now),
       runOut: runOutOf(window, used, now),
     };
   });
@@ -703,7 +724,7 @@ function CompactLimitRow({
           <LimitBar
             key={row.window.id}
             used={row.used}
-            elapsed={row.elapsed}
+            projected={row.projected}
             color={color}
             compact
           />
@@ -746,7 +767,7 @@ function LimitBlock({
     (window) => window.kind === "weekly" && !summary.scopedIds.has(window.id),
   );
   const weeklyUsed = weeklyWindow !== undefined ? usedPercentOf(weeklyWindow) : null;
-  // Run-outs sit on the provider's line so rows never grow: "blocked › 5h → 15:15 · 7d → Sat", in the
+  // Run-outs sit on the provider's line so rows never grow: "runs out › 5h → 15:15 · 7d → Sat", in the
   // rows' order, each warned row marking its own label. They take the reset clock's room; every
   // row still shows its own countdown.
   const runOuts = summary.windows.flatMap((window) => {
@@ -798,7 +819,7 @@ function LimitBlock({
         {/* Two run-outs fill a narrow sidebar on their own: the lead-in would push the last one out. */}
         {warnings.length === 1 ? (
           <span className="flex shrink-0 items-center gap-1 text-2xs text-muted-foreground">
-            {gt({ context: "usage limits will block you at these times, very short" })`blocked`}
+            {gt({ context: "usage limits run out at these times, very short" })`runs out`}
             <span aria-hidden>›</span>
           </span>
         ) : null}

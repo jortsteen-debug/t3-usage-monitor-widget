@@ -6,7 +6,7 @@ Today's usage and your limits per provider, always visible in the sidebar of [T3
 | --- | --- |
 | ![Dark](screenshots/card-dark.png) | ![Light](screenshots/card-light.png) |
 
-*Example data.* Click a percentage to switch between the percentage, the time until reset and the weekly limit. The striped part of a bar is your margin compared with an even pace.
+*Example data.* Click a percentage to switch between the percentage, the time until reset and the weekly limit. The striped part of a bar is a forecast: it runs to where you end up at the reset if you keep this pace. A warning such as "runs out › 5h → 15:15" appears when a limit would run out well before its reset.
 
 ## Install
 

@@ -37,7 +37,8 @@ const limit = (id: string, kind: string, label: string, usedPercent: number, res
   ...(reset === null ? {} : { resetsAt: new Date(Date.now() + reset * 60_000).toISOString() }),
 });
 const session = (used: number, reset: number | null) => limit("five_hour", "session", "Session", used, reset);
-const weekly = (used: number) => limit("seven_day", "weekly", "Weekly", used, 2 * DAY + 30);
+const weekly = (used: number, reset = 2 * DAY + 30) =>
+  limit("seven_day", "weekly", "Weekly", used, reset);
 const fable = (used: number) => limit("seven_day_fable", "weekly", "Fable", used, 2 * DAY + 30);
 
 const time = expect.stringMatching(/\d(m|h|d)/);
@@ -69,8 +70,32 @@ const cases = [
   },
 ];
 
-for (const { name, limits, full, compact, readsAgain = false } of cases) {
-  it(name, { timeout: 40_000 }, async () => {
+const forecasts = [
+  {
+    name: "stripes run to where the pace ends, without a warning for the last minutes",
+    limits: [session(29, 215), weekly(35, 47 * HOUR)],
+    stripes: [100, 49],
+    warning: false,
+  },
+  {
+    name: "warns when the limit runs out well before the reset",
+    limits: [session(35, 215), weekly(0)],
+    stripes: [100, null],
+    warning: true,
+  },
+  {
+    name: "makes no forecast right after a reset",
+    limits: [session(5, 290), weekly(3, 7 * DAY - 300)],
+    stripes: [null, null],
+    warning: false,
+  },
+];
+
+/** Opens the app with these Claude limits and hands over the card. */
+async function withCard(
+  limits: unknown[],
+  check: (card: HTMLElement, reads: readonly unknown[]) => Promise<void> | void,
+) {
     localStorage.clear();
     const provider = (base: object, windows: unknown[]) => ({
       ...base,
@@ -95,6 +120,27 @@ for (const { name, limits, full, compact, readsAgain = false } of cases) {
       { timeout: 20_000 },
     );
 
+    await check(card, reads);
+}
+
+for (const { name, limits, stripes, warning } of forecasts) {
+  it(name, { timeout: 40_000 }, () =>
+    withCard(limits, (card) => {
+      const shown = [...card.querySelectorAll<HTMLElement>(".usage-glass-track")].map((track) => {
+        const stripe = [...track.children].find((part) =>
+          (part as HTMLElement).style.backgroundImage.includes("repeating"),
+        ) as HTMLElement | undefined;
+        return stripe ? Math.round(Number.parseFloat(stripe.style.width)) : null;
+      });
+      expect(shown).toEqual(stripes);
+      expect(card.textContent?.includes("runs out")).toBe(warning);
+      expect(card.textContent).not.toContain("blocked");
+    }),
+  );
+}
+
+for (const { name, limits, full, compact, readsAgain = false } of cases) {
+  it(name, { timeout: 40_000 }, () => withCard(limits, async (card, reads) => {
     const edge = card.getBoundingClientRect().right + 0.5;
     for (const element of card.querySelectorAll<HTMLElement>("span, button")) {
       expect(element.getBoundingClientRect().right, element.textContent ?? "").toBeLessThanOrEqual(edge);
@@ -112,5 +158,5 @@ for (const { name, limits, full, compact, readsAgain = false } of cases) {
     await vi.waitFor(() => expect(card.querySelector('[aria-label="Detailed view"]')).not.toBeNull());
     await clickThrough(compact, (button) => button.parentElement?.textContent ?? "");
     expect(reads.length > 0).toBe(readsAgain);
-  });
+  }));
 }
