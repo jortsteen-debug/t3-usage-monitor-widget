@@ -78,6 +78,11 @@ try {
   Invoke-Button $window 'Action'
   $null = Wait-For 'closes again' { $uninstall.HasExited }
   $null = Wait-For 'removes the folder' { -not (Test-Path $target) }
+} catch {
+  if ($window) {
+    try { "The window says: $((Find-Element $window 'Status').Current.Name)" | Out-Host; Save-Picture $window 'failed' } catch { "No window: $_" | Out-Host }
+  }
+  throw
 } finally {
   $null = Invoke-WebRequest http://127.0.0.1:8766/stop -TimeoutSec 5
   Remove-Item $key -Force -ErrorAction Ignore

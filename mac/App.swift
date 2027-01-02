@@ -89,9 +89,9 @@ extension View {
 
   @ViewBuilder private func plainButton(prominent: Bool) -> some View {
     if prominent {
-      buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.large)
+      buttonStyle(.borderedProminent).controlSize(.large)
     } else {
-      buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.large)
+      buttonStyle(.bordered).controlSize(.large)
     }
   }
 }
