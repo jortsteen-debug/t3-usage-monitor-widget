@@ -52,29 +52,34 @@ struct Glow: View {
   }
 }
 
-extension View {
-  /// Apple's Liquid Glass from macOS 26 on; before that, frosted glass with a lit rim.
-  @ViewBuilder func glassPane() -> some View {
-    let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+/// Apple's Liquid Glass from macOS 26 on; before that, frosted glass with a lit rim.
+struct GlassPane: ViewModifier {
+  @Environment(\.colorScheme) private var colorScheme
+  private let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+
+  @ViewBuilder func body(content: Content) -> some View {
     #if compiler(>=6.2)
     if #available(macOS 26.0, *) {
-      glassEffect(.regular, in: shape)
+      // Regular glass turns almost black in dark mode.
+      content.glassEffect(colorScheme == .dark ? .clear : .regular, in: shape)
     } else {
-      frostedPane(shape)
+      frosted(content)
     }
     #else
-    frostedPane(shape)
+    frosted(content)
     #endif
   }
 
-  private func frostedPane(_ shape: RoundedRectangle) -> some View {
-    background(.ultraThinMaterial, in: shape).overlay(
+  private func frosted(_ content: Content) -> some View {
+    content.background(.ultraThinMaterial, in: shape).overlay(
       shape.strokeBorder(
         LinearGradient(
           colors: [.white.opacity(0.6), .white.opacity(0.12), .white.opacity(0.12), .white.opacity(0.6)],
           startPoint: .topLeading, endPoint: .bottomTrailing)))
   }
+}
 
+extension View {
   @ViewBuilder func glassButton(prominent: Bool = false) -> some View {
     #if compiler(>=6.2)
     if #available(macOS 26.0, *) {
@@ -146,7 +151,7 @@ struct ContentView: View {
         }
       }
       .padding(20)
-      .glassPane()
+      .modifier(GlassPane())
     }
     .disabled(busy)
     .padding(.horizontal, 24)
