@@ -1,0 +1,176 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="T3 Usage Monitor Widget" Width="580" SizeToContent="Height" ResizeMode="CanMinimize"
+        WindowStartupLocation="CenterScreen" UseLayoutRounding="True" Background="Transparent"
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="14" Foreground="@Text">
+  <WindowChrome.WindowChrome>
+    <WindowChrome CaptionHeight="52" GlassFrameThickness="-1" ResizeBorderThickness="0" CornerRadius="0" UseAeroCaptionButtons="False"/>
+  </WindowChrome.WindowChrome>
+
+  <Window.Resources>
+    <!-- A rim lit at two opposite corners, like a curved edge. -->
+    <LinearGradientBrush x:Key="Rim" StartPoint="0,0" EndPoint="1,1">
+      <GradientStop Color="@RimLit" Offset="0"/>
+      <GradientStop Color="@RimDim" Offset="0.34"/>
+      <GradientStop Color="@RimDim" Offset="0.68"/>
+      <GradientStop Color="@RimLit" Offset="1"/>
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="Glass" StartPoint="0,0" EndPoint="0,1">
+      <GradientStop Color="@GlassTop" Offset="0"/>
+      <GradientStop Color="@GlassBottom" Offset="1"/>
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="Tint" StartPoint="0,0" EndPoint="0,1">
+      <GradientStop Color="#F06C95FF" Offset="0"/>
+      <GradientStop Color="#F03E6BEB" Offset="1"/>
+    </LinearGradientBrush>
+    <Style x:Key="Focus">
+      <Setter Property="Control.Template">
+        <Setter.Value>
+          <ControlTemplate>
+            <Rectangle Margin="-3" RadiusX="19" RadiusY="19" Stroke="@Text" StrokeThickness="2"/>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="Button">
+      <Setter Property="Background" Value="{StaticResource Glass}"/>
+      <Setter Property="Foreground" Value="@Text"/>
+      <Setter Property="Height" Value="34"/>
+      <Setter Property="MinWidth" Value="100"/>
+      <Setter Property="Padding" Value="18,0"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+      <Setter Property="RenderTransformOrigin" Value="0.5,0.5"/>
+      <Setter Property="RenderTransform">
+        <Setter.Value><ScaleTransform/></Setter.Value>
+      </Setter>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border CornerRadius="17" Background="{TemplateBinding Background}" BorderBrush="{StaticResource Rim}" BorderThickness="1">
+              <Grid>
+                <Border x:Name="Light" CornerRadius="16" Background="@Hover" Opacity="0"/>
+                <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              </Grid>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Light" Property="Opacity" Value="1"/></Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter Property="RenderTransform">
+                  <Setter.Value><ScaleTransform ScaleX="0.97" ScaleY="0.97"/></Setter.Value>
+                </Setter>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Caption" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Width" Value="30"/>
+      <Setter Property="Height" Value="30"/>
+      <Setter Property="MinWidth" Value="0"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets"/>
+      <Setter Property="FontSize" Value="10"/>
+      <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
+    </Style>
+    <!-- The same check box as always, drawn as a glass switch. -->
+    <Style TargetType="CheckBox">
+      <Setter Property="Foreground" Value="@Text"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <StackPanel Orientation="Horizontal" Background="Transparent">
+              <Border x:Name="Track" Width="42" Height="24" CornerRadius="12" Background="@Track" BorderBrush="{StaticResource Rim}" BorderThickness="1">
+                <Ellipse x:Name="Knob" Width="18" Height="18" Margin="2,0" HorizontalAlignment="Left" Fill="#FFFFFFFF"/>
+              </Border>
+              <ContentPresenter Margin="11,0,0,0" VerticalAlignment="Center"/>
+            </StackPanel>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Track" Property="Background" Value="{StaticResource Tint}"/>
+                <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="ProgressBar">
+      <Setter Property="Height" Value="8"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ProgressBar">
+            <Grid>
+              <Border x:Name="PART_Track" CornerRadius="4" Background="@Track"/>
+              <Border x:Name="PART_Indicator" CornerRadius="4" HorizontalAlignment="Left" Background="{StaticResource Tint}"/>
+            </Grid>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+
+  <Grid x:Name="Surface" Background="@Base">
+    <!-- Pools of the providers' colors: glass needs something to bend. -->
+    <Rectangle IsHitTestVisible="False">
+      <Rectangle.Fill>
+        <RadialGradientBrush Center="0.02,0" GradientOrigin="0.02,0" RadiusX="0.62" RadiusY="0.9">
+          <GradientStop Color="@GlowWarm" Offset="0"/><GradientStop Color="#00D97757" Offset="1"/>
+        </RadialGradientBrush>
+      </Rectangle.Fill>
+    </Rectangle>
+    <Rectangle IsHitTestVisible="False">
+      <Rectangle.Fill>
+        <RadialGradientBrush Center="1,0.55" GradientOrigin="1,0.55" RadiusX="0.66" RadiusY="0.95">
+          <GradientStop Color="@GlowCool" Offset="0"/><GradientStop Color="#004285F4" Offset="1"/>
+        </RadialGradientBrush>
+      </Rectangle.Fill>
+    </Rectangle>
+
+    <Grid Margin="24,18,24,24">
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <DockPanel Margin="2,0,0,0">
+        <Button x:Name="Close" DockPanel.Dock="Right" VerticalAlignment="Top" Margin="8,0,0,0" Style="{StaticResource Caption}" Content="&#xE8BB;" IsTabStop="False" AutomationProperties.Name="Close"/>
+        <Button x:Name="Minimize" DockPanel.Dock="Right" VerticalAlignment="Top" Style="{StaticResource Caption}" Content="&#xE921;" IsTabStop="False" AutomationProperties.Name="Minimize"/>
+        <Image x:Name="Logo" Width="40" Height="40" Margin="0,2,14,0" VerticalAlignment="Top"/>
+        <StackPanel>
+          <TextBlock x:Name="Heading" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="21" FontWeight="SemiBold"/>
+          <TextBlock x:Name="Subtitle" Foreground="@Muted" Margin="0,1,0,0" TextWrapping="Wrap"/>
+        </StackPanel>
+      </DockPanel>
+
+      <Border x:Name="Pane" Grid.Row="1" Margin="0,20,0,0" CornerRadius="20" Background="{StaticResource Glass}" BorderBrush="{StaticResource Rim}" BorderThickness="1">
+        <Grid>
+          <Border CornerRadius="19" IsHitTestVisible="False">
+            <Border.Background>
+              <RadialGradientBrush x:Name="Shine" MappingMode="Absolute" Center="70,0" GradientOrigin="70,0" RadiusX="230" RadiusY="230">
+                <GradientStop Color="@Shine" Offset="0"/><GradientStop Color="#00FFFFFF" Offset="1"/>
+              </RadialGradientBrush>
+            </Border.Background>
+          </Border>
+          <StackPanel Margin="20,18,20,20">
+            <StackPanel x:Name="Options">
+              <TextBlock Text="Install in" Foreground="@Muted" Margin="2,0,0,7"/>
+              <DockPanel>
+                <Button x:Name="Browse" DockPanel.Dock="Right" Margin="10,0,0,0" Content="Change…"/>
+                <Border Height="34" CornerRadius="17" Background="@Track" BorderBrush="{StaticResource Rim}" BorderThickness="1">
+                  <TextBlock x:Name="Folder" Margin="15,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                </Border>
+              </DockPanel>
+              <CheckBox x:Name="AutoUpdate" Margin="0,18,0,18" HorizontalAlignment="Left" IsChecked="True" Content="Update automatically when T3 Code is updated"/>
+            </StackPanel>
+            <TextBlock x:Name="Status" Margin="2,0" MinHeight="40" TextWrapping="Wrap" LineHeight="20" AutomationProperties.LiveSetting="Polite"/>
+            <ProgressBar x:Name="Progress" Margin="0,12,0,0"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,20,0,0">
+              <Button x:Name="Cancel" IsCancel="True" Content="Cancel"/>
+              <Button x:Name="Action" Margin="10,0,0,0" IsDefault="True" Foreground="#FFFFFFFF" FontWeight="SemiBold" Background="{StaticResource Tint}"/>
+            </StackPanel>
+          </StackPanel>
+        </Grid>
+      </Border>
+    </Grid>
+  </Grid>
+</Window>

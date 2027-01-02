@@ -3,7 +3,6 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Drawing;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -17,12 +16,18 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
-using System.Windows.Forms;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Markup;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("T3 Usage Monitor Widget")]
 [assembly: AssemblyProduct("T3 Usage Monitor Widget")]
-[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 
 internal sealed class WidgetException : Exception
@@ -328,13 +333,13 @@ internal static class Widget
         if (!Update(folder, report))
             throw new WidgetException("The card isn't ready for your version of T3 Code yet. Try again in an hour.");
 
-        string self = Application.ExecutablePath;
+        string self = Program.Path;
         if (!string.Equals(self, Exe(folder), StringComparison.OrdinalIgnoreCase)) File.Copy(self, Exe(folder), true);
 
         using (RegistryKey key = Registry.CurrentUser.CreateSubKey(UninstallKey))
         {
             key.SetValue("DisplayName", Name);
-            key.SetValue("DisplayVersion", "1.2.0");
+            key.SetValue("DisplayVersion", "1.3.0");
             key.SetValue("DisplayIcon", Exe(folder));
             key.SetValue("InstallLocation", folder);
             key.SetValue("UninstallString", "\"" + Exe(folder) + "\" --uninstall");
@@ -416,55 +421,37 @@ internal static class Widget
 
 internal static class Program
 {
-    [DllImport("user32.dll")]
-    private static extern bool SetProcessDPIAware();
+    public static readonly string Path = Assembly.GetExecutingAssembly().Location;
 
     [STAThread]
     private static int Main(string[] args)
     {
         ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
         string folder = args.Where(a => a.StartsWith("--folder=")).Select(a => a.Substring(9)).FirstOrDefault();
-        string own = Path.GetDirectoryName(Application.ExecutablePath);
+        string own = System.IO.Path.GetDirectoryName(Path);
 
         if (args.Contains("--update")) return RunUpdate(own);
 
-        SetProcessDPIAware();
-        Application.EnableVisualStyles();
-        Application.SetCompatibleTextRenderingDefault(false);
-        bool silent = args.Contains("--silent");
-
-        if (args.Contains("--uninstall"))
-        {
-            if (!silent && MessageBox.Show(
-                "First, in T3 Code, choose Alt > View > Restore Bundled Frontend.\n\nThen click OK to uninstall the widget.",
-                "Uninstall " + Widget.Name, MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return 1;
-            try { Widget.Uninstall(own); return 0; }
-            catch (Exception error) { return Report(error, silent); }
-        }
-        if (silent)
+        bool uninstall = args.Contains("--uninstall");
+        if (args.Contains("--silent"))
         {
             try
             {
-                Widget.Install(Path.GetFullPath(folder ?? Widget.DefaultFolder()), !args.Contains("--no-auto-update"), (text, percent) => { });
+                if (uninstall) Widget.Uninstall(own);
+                else Widget.Install(System.IO.Path.GetFullPath(folder ?? Widget.DefaultFolder()), !args.Contains("--no-auto-update"), (text, percent) => { });
                 return 0;
             }
-            catch (Exception error) { return Report(error, true); }
+            catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
         }
-        Application.Run(new SetupForm(folder ?? Widget.DefaultFolder()));
-        return 0;
-    }
-
-    private static int Report(Exception error, bool silent)
-    {
-        if (silent) Console.Error.WriteLine(error.Message);
-        else MessageBox.Show(error.Message, Widget.Name, MessageBoxButtons.OK, MessageBoxIcon.Error);
-        return 1;
+        var window = uninstall ? GlassWindow.Uninstall(own) : GlassWindow.Install(folder ?? Widget.DefaultFolder());
+        new Application().Run(window.Window);
+        return window.Done ? 0 : 1;
     }
 
     /// Background run: quiet, and a failure only reaches the log. The next run tries again.
     private static int RunUpdate(string folder)
     {
-        string log = Path.Combine(folder, "update.log");
+        string log = System.IO.Path.Combine(folder, "update.log");
         try
         {
             Widget.Update(folder, (text, percent) => { });
@@ -479,126 +466,214 @@ internal static class Program
     }
 }
 
-internal sealed class SetupForm : Form
+/// The liquid-glass window, for installing and for uninstalling. Window.xaml holds its looks.
+internal sealed class GlassWindow
 {
-    private readonly TextBox _folder = new TextBox();
-    private readonly Button _browse = new Button();
-    private readonly CheckBox _autoUpdate = new CheckBox();
-    private readonly Label _status = new Label();
-    private readonly ProgressBar _progress = new ProgressBar();
-    private readonly Button _install = new Button();
-    private readonly Button _close = new Button();
+    public readonly Window Window;
+    public bool Done { get; private set; }
+
+    private readonly TextBlock _folder, _status;
+    private readonly Button _browse, _action, _cancel, _close;
+    private readonly CheckBox _autoUpdate;
+    private readonly ProgressBar _progress;
+    private readonly Theme _theme = new Theme();
     private bool _running;
-    private bool _done;
 
-    public SetupForm(string folder)
+    private GlassWindow(string heading, string subtitle, string action)
     {
-        T3App app = Widget.FindApp();
-        string version = app == null ? null : app.Version;
-        SuspendLayout(); // scale once, after every control is in place
-        Text = Widget.Name;
-        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-        Font = new Font("Segoe UI", 9.5f);
-        AutoScaleDimensions = new SizeF(96, 96);
-        AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(520, 316);
-        BackColor = Color.White;
-        FormBorderStyle = FormBorderStyle.FixedDialog;
-        MaximizeBox = false;
-        StartPosition = FormStartPosition.CenterScreen;
+        using (var reader = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("Window.xaml")))
+            Window = (Window)XamlReader.Parse(_theme.Apply(reader.ReadToEnd()));
+        _folder = Find<TextBlock>("Folder");
+        _status = Find<TextBlock>("Status");
+        _browse = Find<Button>("Browse");
+        _action = Find<Button>("Action");
+        _cancel = Find<Button>("Cancel");
+        _close = Find<Button>("Close");
+        _autoUpdate = Find<CheckBox>("AutoUpdate");
+        _progress = Find<ProgressBar>("Progress");
 
-        Controls.Add(new Label { Text = Widget.Name, Font = new Font("Segoe UI Semibold", 15f), Location = new Point(21, 18), AutoSize = true });
-        Controls.Add(new Label
-        {
-            Text = version == null ? "T3 Code was not found. Install T3 Code first." : "Your usage and limits in the sidebar of T3 Code " + version + ".",
-            ForeColor = version == null ? Color.Firebrick : Color.DimGray,
-            Location = new Point(23, 52),
-            AutoSize = true
-        });
+        Find<TextBlock>("Heading").Text = heading;
+        Find<TextBlock>("Subtitle").Text = subtitle;
+        _action.Content = action;
+        using (var icon = System.Drawing.Icon.ExtractAssociatedIcon(Program.Path))
+            Window.Icon = Find<Image>("Logo").Source = Imaging.CreateBitmapSourceFromHIcon(icon.Handle, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
 
-        Controls.Add(new Label { Text = "Install in", Location = new Point(23, 92), AutoSize = true });
-        _folder.Text = folder;
-        _folder.ReadOnly = true;
-        _folder.BackColor = Color.White;
-        _folder.SetBounds(26, 114, 366, 25);
-        _browse.Text = "Change...";
-        _browse.SetBounds(400, 112, 96, 29);
-        _browse.Click += (s, e) => ChooseFolder();
+        _close.Click += (s, e) => Window.Close();
+        _cancel.Click += (s, e) => Window.Close();
+        Find<Button>("Minimize").Click += (s, e) => Window.WindowState = WindowState.Minimized;
+        Window.Closing += (s, e) => e.Cancel = _running;
+        Window.SourceInitialized += (s, e) => _theme.UseBackdrop(Window, Find<Grid>("Surface"));
+        Window.Loaded += (s, e) => _action.Focus();
 
-        _autoUpdate.Text = "Update automatically when T3 Code is updated";
-        _autoUpdate.Checked = true;
-        _autoUpdate.SetBounds(26, 152, 470, 24);
-
-        _status.Text = "Downloads about 11 MB and uses about 34 MB of disk space.";
-        _status.ForeColor = Color.DimGray;
-        _status.SetBounds(23, 188, 474, 42);
-        _progress.SetBounds(26, 232, 470, 8);
-
-        _install.Text = "Install";
-        _install.Enabled = version != null;
-        _install.SetBounds(282, 266, 110, 32);
-        _install.Click += async (s, e) => { if (_done) CopyPath(); else await Install(); };
-        _close.Text = "Cancel";
-        _close.SetBounds(400, 266, 96, 32);
-        _close.Click += (s, e) => Close();
-
-        Controls.AddRange(new Control[] { _folder, _browse, _autoUpdate, _status, _progress, _install, _close });
-        AcceptButton = _install;
-        CancelButton = _close;
-        ActiveControl = _install;
-        ResumeLayout(false);
-        PerformLayout();
+        // The light follows the pointer, as it does on the card.
+        var pane = Find<Border>("Pane");
+        var shine = (RadialGradientBrush)Window.FindName("Shine");
+        Window.MouseMove += (s, e) => shine.Center = shine.GradientOrigin = e.GetPosition(pane);
     }
 
-    protected override void OnFormClosing(FormClosingEventArgs e)
+    public static GlassWindow Install(string folder)
     {
-        if (_running) e.Cancel = true;
-        base.OnFormClosing(e);
+        T3App app = Widget.FindApp();
+        var window = new GlassWindow(Widget.Name,
+            app == null ? "T3 Code was not found. Install T3 Code first." : "Your usage and limits in the sidebar of T3 Code " + app.Version + ".",
+            "Install");
+        window._folder.Text = folder;
+        window._folder.ToolTip = folder;
+        window._status.Text = "Downloads about 11 MB and uses about 34 MB of disk space.";
+        window._action.IsEnabled = app != null;
+        window._browse.Click += (s, e) => window.ChooseFolder();
+        window._action.Click += async (s, e) => { if (window.Done) window.CopyPath(); else await window.RunInstall(); };
+        return window;
+    }
+
+    public static GlassWindow Uninstall(string folder)
+    {
+        var window = new GlassWindow("Uninstall the widget?", Widget.Name, "Uninstall");
+        window.Find<StackPanel>("Options").Visibility = Visibility.Collapsed;
+        window._progress.Visibility = Visibility.Collapsed;
+        window._status.Text = "First, in T3 Code, press Alt and choose View > Restore Bundled Frontend. Then click Uninstall.";
+        window._action.Click += (s, e) =>
+        {
+            if (window.Done) { window.Window.Close(); return; }
+            try { Widget.Uninstall(folder); }
+            catch (Exception error) { window.Show(error.Message, true); return; }
+            window.Done = true;
+            window.Show("The widget was uninstalled.", false);
+            window._cancel.Visibility = Visibility.Collapsed;
+            window._action.Content = "Close";
+        };
+        return window;
+    }
+
+    private T Find<T>(string name) where T : class { return (T)Window.FindName(name); }
+
+    private void Show(string text, bool failed)
+    {
+        _status.Text = text;
+        _status.Foreground = failed ? _theme.Error : Window.Foreground;
     }
 
     private void ChooseFolder()
     {
-        using (var dialog = new FolderBrowserDialog { Description = "Choose where to put the folder \"" + Widget.Name + "\"." })
-            if (dialog.ShowDialog(this) == DialogResult.OK)
-                _folder.Text = Path.GetFileName(dialog.SelectedPath) == Widget.Name ? dialog.SelectedPath : Path.Combine(dialog.SelectedPath, Widget.Name);
+        using (var dialog = new System.Windows.Forms.FolderBrowserDialog { Description = "Choose where to put the folder \"" + Widget.Name + "\"." })
+        {
+            if (dialog.ShowDialog(new Owner(Window)) != System.Windows.Forms.DialogResult.OK) return;
+            string path = dialog.SelectedPath;
+            _folder.Text = Path.GetFileName(path) == Widget.Name ? path : Path.Combine(path, Widget.Name);
+            _folder.ToolTip = _folder.Text;
+        }
+    }
+
+    private sealed class Owner : System.Windows.Forms.IWin32Window
+    {
+        public Owner(Window window) { Handle = new WindowInteropHelper(window).Handle; }
+        public IntPtr Handle { get; private set; }
     }
 
     private void CopyPath()
     {
-        try { Clipboard.SetText(Widget.Frontend(_folder.Text)); _install.Text = "Copied"; }
-        catch (ExternalException) { _install.Text = "Copy path"; } // another program holds the clipboard
+        try { Clipboard.SetText(Widget.Frontend(_folder.Text)); _action.Content = "Copied"; }
+        catch (ExternalException) { _action.Content = "Copy path"; } // another program holds the clipboard
     }
 
-    private async Task Install()
+    private async Task RunInstall()
     {
         string folder = _folder.Text;
-        bool autoUpdate = _autoUpdate.Checked;
-        var progress = new Progress<KeyValuePair<string, int>>(p => { if (_running) { _status.Text = p.Key; _progress.Value = p.Value; } });
+        bool autoUpdate = _autoUpdate.IsChecked == true;
+        IProgress<KeyValuePair<string, int>> progress = new Progress<KeyValuePair<string, int>>(p =>
+        {
+            if (_running) { Show(p.Key, false); _progress.Value = p.Value; }
+        });
         SetRunning(true);
         string error = null;
-        try
-        {
-            await Task.Run(() => Widget.Install(folder, autoUpdate,
-                (text, percent) => ((IProgress<KeyValuePair<string, int>>)progress).Report(new KeyValuePair<string, int>(text, percent))));
-        }
+        try { await Task.Run(() => Widget.Install(folder, autoUpdate, (text, percent) => progress.Report(new KeyValuePair<string, int>(text, percent)))); }
         catch (WidgetException failure) { error = failure.Message; }
         catch (Exception failure) { error = "The installation failed: " + failure.Message; }
         SetRunning(false);
 
-        _status.ForeColor = error == null ? Color.Black : Color.Firebrick;
-        if (error != null) { _status.Text = error; _progress.Value = 0; return; }
-        _done = true;
+        if (error != null) { Show(error, true); _progress.Value = 0; return; }
+        Done = true;
         _progress.Value = 100;
-        _browse.Enabled = _autoUpdate.Enabled = false;
-        _status.Text = "Done! One more step, in T3 Code: press Alt, choose View > Use Custom Frontend..., paste the copied path and choose Trust and Use.";
-        _close.Text = "Close";
+        _browse.IsEnabled = _autoUpdate.IsEnabled = false;
+        Show("Done! One more step, in T3 Code: press Alt, choose View > Use Custom Frontend..., paste the copied path and choose Trust and Use.", false);
+        _cancel.Content = "Close";
         CopyPath();
     }
 
     private void SetRunning(bool running)
     {
         _running = running;
-        _status.ForeColor = Color.DimGray;
-        _browse.Enabled = _autoUpdate.Enabled = _install.Enabled = _close.Enabled = !running;
+        _browse.IsEnabled = _autoUpdate.IsEnabled = _action.IsEnabled = _cancel.IsEnabled = _close.IsEnabled = !running;
+    }
+}
+
+/// Colors for dark, light and high contrast, and Windows 11's own glass behind the window.
+internal sealed class Theme
+{
+    private readonly bool _dark = Read(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 1) == 0;
+    private readonly bool _transparent = Read(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency", 1) == 1;
+
+    public Brush Error { get { return new SolidColorBrush(_dark ? Color.FromRgb(255, 140, 130) : Color.FromRgb(178, 32, 32)); } }
+
+    public string Apply(string xaml)
+    {
+        // Longer names first: "@Glass" would also match "@GlassTop".
+        foreach (KeyValuePair<string, string> color in Colors().OrderByDescending(c => c.Key.Length))
+            xaml = xaml.Replace("@" + color.Key, color.Value);
+        return xaml;
+    }
+
+    private Dictionary<string, string> Colors()
+    {
+        if (SystemParameters.HighContrast)
+        {
+            string window = SystemColors.WindowColor.ToString(), text = SystemColors.WindowTextColor.ToString();
+            return new Dictionary<string, string>
+            {
+                { "Base", window }, { "Text", text }, { "Muted", text }, { "RimLit", text }, { "RimDim", text },
+                { "GlassTop", window }, { "GlassBottom", window }, { "Track", window }, { "Hover", "#33808080" },
+                { "Shine", "#00FFFFFF" }, { "GlowWarm", "#00D97757" }, { "GlowCool", "#004285F4" }
+            };
+        }
+        return _dark
+            ? new Dictionary<string, string>
+            {
+                { "Base", "#FF101014" }, { "Text", "#FFF7F7F8" }, { "Muted", "#C8F7F7F8" }, { "RimLit", "#8CFFFFFF" }, { "RimDim", "#1CFFFFFF" },
+                { "GlassTop", "#24FFFFFF" }, { "GlassBottom", "#0FFFFFFF" }, { "Track", "#40000000" }, { "Hover", "#1FFFFFFF" },
+                { "Shine", "#24FFFFFF" }, { "GlowWarm", "#80D97757" }, { "GlowCool", "#804285F4" }
+            }
+            : new Dictionary<string, string>
+            {
+                { "Base", "#FFF3F3F6" }, { "Text", "#FF1B1B1F" }, { "Muted", "#CC1B1B1F" }, { "RimLit", "#F2FFFFFF" }, { "RimDim", "#1F000000" },
+                { "GlassTop", "#B8FFFFFF" }, { "GlassBottom", "#70FFFFFF" }, { "Track", "#14000000" }, { "Hover", "#66FFFFFF" },
+                { "Shine", "#99FFFFFF" }, { "GlowWarm", "#70D97757" }, { "GlowCool", "#704285F4" }
+            };
+    }
+
+    /// Lets the blurred desktop shine through. Older Windows versions keep the solid color.
+    public void UseBackdrop(Window window, Grid surface)
+    {
+        IntPtr handle = new WindowInteropHelper(window).Handle;
+        int dark = _dark ? 1 : 0, acrylic = 3;
+        SetWindowLong(handle, -16, GetWindowLong(handle, -16) & ~0x80000); // Windows' own buttons would show through
+        DwmSetWindowAttribute(handle, 20, ref dark, 4);
+        if (SystemParameters.HighContrast || !_transparent || DwmSetWindowAttribute(handle, 38, ref acrylic, 4) != 0) return;
+        HwndSource.FromHwnd(handle).CompositionTarget.BackgroundColor = System.Windows.Media.Colors.Transparent;
+        surface.Background = new SolidColorBrush(_dark ? Color.FromArgb(120, 16, 16, 20) : Color.FromArgb(110, 243, 243, 246));
+    }
+
+    [DllImport("user32.dll")]
+    private static extern int GetWindowLong(IntPtr window, int index);
+
+    [DllImport("user32.dll")]
+    private static extern int SetWindowLong(IntPtr window, int index, int value);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+
+    private static int Read(string key, string name, int fallback)
+    {
+        object value = Registry.GetValue(@"HKEY_CURRENT_USER\" + key, name, fallback);
+        return value is int ? (int)value : fallback;
     }
 }

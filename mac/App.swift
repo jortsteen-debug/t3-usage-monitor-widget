@@ -27,6 +27,75 @@ func runScript(_ arguments: [String]) async -> ScriptResult {
   }.value
 }
 
+/// The blurred desktop behind the window.
+struct Backdrop: NSViewRepresentable {
+  func makeNSView(context: Context) -> NSVisualEffectView {
+    let view = NSVisualEffectView()
+    view.material = .underWindowBackground
+    view.blendingMode = .behindWindow
+    view.state = .active
+    return view
+  }
+  func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+}
+
+/// Pools of the providers' colors: glass needs something to bend.
+struct Glow: View {
+  private let warm = Color(red: 0.85, green: 0.47, blue: 0.34)
+  private let cool = Color(red: 0.26, green: 0.52, blue: 0.96)
+
+  var body: some View {
+    ZStack {
+      RadialGradient(colors: [warm.opacity(0.5), .clear], center: .topLeading, startRadius: 0, endRadius: 320)
+      RadialGradient(colors: [cool.opacity(0.5), .clear], center: .trailing, startRadius: 0, endRadius: 340)
+    }
+  }
+}
+
+extension View {
+  /// Apple's Liquid Glass from macOS 26 on; before that, frosted glass with a lit rim.
+  @ViewBuilder func glassPane() -> some View {
+    let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+    #if compiler(>=6.2)
+    if #available(macOS 26.0, *) {
+      glassEffect(.regular, in: shape)
+    } else {
+      frostedPane(shape)
+    }
+    #else
+    frostedPane(shape)
+    #endif
+  }
+
+  private func frostedPane(_ shape: RoundedRectangle) -> some View {
+    background(.ultraThinMaterial, in: shape).overlay(
+      shape.strokeBorder(
+        LinearGradient(
+          colors: [.white.opacity(0.6), .white.opacity(0.12), .white.opacity(0.12), .white.opacity(0.6)],
+          startPoint: .topLeading, endPoint: .bottomTrailing)))
+  }
+
+  @ViewBuilder func glassButton(prominent: Bool = false) -> some View {
+    #if compiler(>=6.2)
+    if #available(macOS 26.0, *) {
+      if prominent { buttonStyle(.glassProminent).controlSize(.large) } else { buttonStyle(.glass).controlSize(.large) }
+    } else {
+      plainButton(prominent: prominent)
+    }
+    #else
+    plainButton(prominent: prominent)
+    #endif
+  }
+
+  @ViewBuilder private func plainButton(prominent: Bool) -> some View {
+    if prominent {
+      buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.large)
+    } else {
+      buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.large)
+    }
+  }
+}
+
 struct ContentView: View {
   // Not Documents: macOS would ask for permission each time the background updater runs.
   @AppStorage("folder") private var folder = NSHomeDirectory() + "/Library/Application Support/" + appName
@@ -40,37 +109,51 @@ struct ContentView: View {
   private var installed: Bool { FileManager.default.fileExists(atPath: folder + "/installed.txt") }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      VStack(alignment: .leading, spacing: 4) {
-        Text(appName).font(.title2.bold())
-        Text(version.map { "Your usage and limits in the sidebar of T3 Code \($0)." } ?? "T3 Code was not found in the Applications folder.")
-          .foregroundStyle(.secondary)
-      }
-      HStack {
-        Text((folder as NSString).abbreviatingWithTildeInPath)
-          .lineLimit(1).truncationMode(.middle)
-          .frame(maxWidth: .infinity, alignment: .leading)
-        Button("Change…", action: chooseFolder)
-      }
-      Toggle("Update automatically when T3 Code is updated", isOn: $autoUpdate)
-      Text(message)
-        .foregroundStyle(failed ? Color.red : Color.primary)
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(minHeight: 50, alignment: .topLeading)
-      HStack {
-        if installed && !done { Button("Uninstall", action: uninstall) }
-        Spacer()
-        if busy { ProgressView().controlSize(.small) }
-        if done {
-          Button("Copy Path", action: copyPath)
-        } else {
-          Button("Install", action: install).keyboardShortcut(.defaultAction).disabled(version == nil)
+    VStack(alignment: .leading, spacing: 20) {
+      HStack(spacing: 14) {
+        Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 52, height: 52).accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(appName).font(.title2.bold())
+          Text(version.map { "Your usage and limits in the sidebar of T3 Code \($0)." } ?? "T3 Code was not found in the Applications folder.")
+            .foregroundStyle(.secondary)
         }
       }
+      VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 6) {
+          Text("Install in").foregroundStyle(.secondary)
+          HStack {
+            Text((folder as NSString).abbreviatingWithTildeInPath)
+              .lineLimit(1).truncationMode(.middle).help(folder)
+              .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Change…", action: chooseFolder).glassButton()
+          }
+        }
+        Toggle("Update automatically when T3 Code is updated", isOn: $autoUpdate).toggleStyle(.switch)
+        Text(message)
+          .foregroundStyle(failed ? Color.red : Color.primary)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(minHeight: 50, alignment: .topLeading)
+        HStack {
+          if installed && !done { Button("Uninstall", action: uninstall).glassButton() }
+          Spacer()
+          if busy { ProgressView().controlSize(.small) }
+          if done {
+            Button("Copy Path", action: copyPath).glassButton(prominent: true)
+          } else {
+            Button("Install", action: install).glassButton(prominent: true)
+              .keyboardShortcut(.defaultAction).disabled(version == nil)
+          }
+        }
+      }
+      .padding(20)
+      .glassPane()
     }
     .disabled(busy)
-    .padding(24)
-    .frame(width: 500)
+    .padding(.horizontal, 24)
+    .padding(.top, 8)
+    .padding(.bottom, 24)
+    .frame(width: 540)
+    .background { ZStack { Backdrop(); Glow() }.ignoresSafeArea() }
     .task {
       let result = await runScript(["version"])
       version = result.status == 0 ? result.output : nil
@@ -135,6 +218,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct WidgetApp: App {
   @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
   var body: some Scene {
-    WindowGroup(appName) { ContentView() }.windowResizability(.contentSize)
+    WindowGroup(appName) { ContentView() }.windowStyle(.hiddenTitleBar).windowResizability(.contentSize)
   }
 }
