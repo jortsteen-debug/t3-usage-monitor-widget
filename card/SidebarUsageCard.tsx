@@ -2,7 +2,11 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import type { UsageProviderKind, UsageSummaryInput } from "@t3tools/contracts/usage";
-import { environmentIdsKey, usageSummaryInput } from "@t3tools/client-runtime/state/usage";
+import {
+  environmentIdsKey,
+  refreshUsageLimits,
+  usageSummaryInput,
+} from "@t3tools/client-runtime/state/usage";
 import { mergeAnsweredUsage } from "@t3tools/client-runtime/state/usage-selection";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
@@ -29,13 +33,14 @@ import {
   TriangleAlertIcon,
   ZapIcon,
 } from "lucide-react";
-import { memo, useEffect, useState } from "react";
+import { memo, useEffect, useEffectEvent, useState } from "react";
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { useUsage } from "../../state/usage";
-import { formatUpcomingTimestamp } from "../../timestampFormat";
+import { formatShortTimestamp, formatUpcomingTimestamp } from "../../timestampFormat";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { ClaudeAI, OpenAI } from "../Icons";
 import { providerClients } from "../settings/providerDriverMeta";
@@ -60,22 +65,36 @@ function nextLimitDisplayMode(current: LimitDisplayMode): LimitDisplayMode {
   return LIMIT_DISPLAY_ORDER[(index + 1) % LIMIT_DISPLAY_ORDER.length] ?? "percent";
 }
 
-/** Pace tightness (from claude-mods), used to pick which limit the compact row reports. */
-type PaceTone = "calm" | "fast" | "alert";
+const LIMIT_DISPLAY_HINT: Readonly<Record<LimitDisplayMode, string>> = {
+  percent: "Click to show time until reset",
+  reset: "Click to show weekly limit percentage",
+  weekly: "Click to show percentage",
+};
 
-const PACE_ALERT_POINTS = 15;
+/** Stands in for a countdown when a window has no reset planned, as before its first message. */
+const NO_RESET = "–";
+/** More run-outs than this don't fit beside the provider's name in the narrowest sidebar. */
+const MAX_RUN_OUT_LABELS = 2;
 const USED_ALERT_PERCENT = 90;
-const FALLBACK_HOT_PERCENT = 80;
 const RUN_OUT_MIN_USED = 15;
 /** Run-out warning thresholds: weekly windows wait a day, 5-hour windows half an hour. */
 const WEEKLY_RUN_OUT = { minElapsedMs: 24 * 60 * 60_000, urgentMs: 24 * 60 * 60_000 };
 const SESSION_RUN_OUT = { minElapsedMs: 30 * 60_000, urgentMs: 60 * 60_000 };
 
-const TONE_RANK: Readonly<Record<PaceTone, number>> = {
-  calm: 0,
-  fast: 1,
-  alert: 2,
-};
+function usedPercentOf(window: LimitPoolWindow): number {
+  return 100 - Math.max(0, Math.min(100, Math.round(window.remainingPercent)));
+}
+
+/** The next time this window gives quota back. With several accounts, an unused one gives none. */
+function nextResetOf(window: LimitPoolWindow, now: number) {
+  const pooled = window.members.length > 1;
+  return window.resets.find((reset) => reset.at > now && (!pooled || reset.restoresPercent > 0));
+}
+
+/** Its reset has passed, so the reported percentage is from the window before. */
+function isExpired(window: LimitPoolWindow, now: number): boolean {
+  return window.resets.length > 0 && window.resets.every((reset) => reset.at <= now);
+}
 
 /** Bars keep the provider color; only a nearly spent limit turns its percentage red. */
 function percentTextClass(used: number): string {
@@ -98,10 +117,11 @@ function defaultWindowMinutes(kind: LimitPoolWindow["kind"]): number | undefined
 }
 
 function windowElapsedPercent(window: LimitPoolWindow, now: number): number | null {
+  if (isExpired(window, now)) return null;
   if (window.paceRemainingPercent !== null) {
     return Math.max(0, Math.min(100, 100 - window.paceRemainingPercent));
   }
-  const next = window.resets.find((reset) => reset.at > now);
+  const next = nextResetOf(window, now);
   const minutes = windowMinutes(window) ?? defaultWindowMinutes(window.kind);
   if (next === undefined || minutes === undefined || minutes <= 0) return null;
   const spanMs = minutes * 60_000;
@@ -110,19 +130,7 @@ function windowElapsedPercent(window: LimitPoolWindow, now: number): number | nu
   return Math.max(0, Math.min(100, ((spanMs - leftMs) / spanMs) * 100));
 }
 
-function paceToneOf(used: number, elapsed: number | null, kind: LimitPoolWindow["kind"]): PaceTone {
-  if (used <= 0) return "calm";
-  if (elapsed === null) return used >= FALLBACK_HOT_PERCENT ? "alert" : "calm";
-  const gap = used - elapsed;
-  if (used >= USED_ALERT_PERCENT) return "alert";
-  if (gap > PACE_ALERT_POINTS) {
-    // On day 1 of a weekly window, spending under half the quota is fast pace, not a red alert yet.
-    if (kind === "weekly" && elapsed < 15 && used < 50) return "fast";
-    return "alert";
-  }
-  if (gap > 0) return "fast";
-  return "calm";
-}
+type TimestampFormat = Parameters<typeof formatShortTimestamp>[1];
 
 interface RunOut {
   readonly at: number;
@@ -136,7 +144,7 @@ function runOutOf(window: LimitPoolWindow, used: number, now: number): RunOut | 
   if (window.kind !== "weekly" && window.kind !== "session") return null;
   const session = window.kind === "session";
   const rule = session ? SESSION_RUN_OUT : WEEKLY_RUN_OUT;
-  const next = window.resets.find((reset) => reset.at > now);
+  const next = nextResetOf(window, now);
   if (next === undefined) return null;
   const spanMs = (windowMinutes(window) ?? (session ? 5 * 60 : 7 * 1440)) * 60_000;
   const elapsedMs = spanMs - (next.at - now);
@@ -149,6 +157,7 @@ function runOutOf(window: LimitPoolWindow, used: number, now: number): RunOut | 
 function formatRunOutDayPart(
   at: number,
   locale: string,
+  timestampFormat: TimestampFormat,
   gt: ReturnType<typeof useGT>,
 ): { readonly short: string; readonly clock: string; readonly day: string } {
   const date = new Date(at);
@@ -161,14 +170,12 @@ function formatRunOutDayPart(
         : hour < 18
           ? gt({ context: "short part of day, 12h to 18h" })`pm`
           : gt({ context: "short part of day, 18h to 24h" })`eve`;
+  const clock = formatShortTimestamp(date.toISOString(), timestampFormat);
   let weekday: string;
-  let clock: string;
   try {
     weekday = new Intl.DateTimeFormat(locale, { weekday: "short" }).format(date);
-    clock = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" }).format(date);
   } catch {
     weekday = new Intl.DateTimeFormat("en-US", { weekday: "short" }).format(date);
-    clock = new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit" }).format(date);
   }
   return { short: `${weekday} ${part}`, clock, day: weekday };
 }
@@ -180,9 +187,10 @@ function formatRunOutDayPart(
 function formatRunOut(
   runOut: RunOut,
   locale: string,
+  timestampFormat: TimestampFormat,
   gt: ReturnType<typeof useGT>,
 ): { readonly short: string; readonly clock: string; readonly day: string } {
-  const formatted = formatRunOutDayPart(runOut.at, locale, gt);
+  const formatted = formatRunOutDayPart(runOut.at, locale, timestampFormat, gt);
   return runOut.session
     ? { short: formatted.clock, clock: formatted.clock, day: formatted.clock }
     : formatted;
@@ -408,6 +416,45 @@ function windowShortLabel(
             : gt({ context: "usage limit window length, short" })`5h`;
 }
 
+/** The number that cycles between percentage, time until reset and weekly percentage. */
+function LimitValue({
+  used,
+  reset,
+  displayMode,
+  onCycleDisplay,
+  className,
+}: {
+  readonly used: number;
+  readonly reset: string;
+  readonly displayMode: LimitDisplayMode;
+  readonly onCycleDisplay: () => void;
+  readonly className: string;
+}) {
+  const gt = useGT();
+  const showsReset = displayMode === "reset";
+  const text = showsReset ? reset : gt`${{ used }}%`;
+  return (
+    <button
+      type="button"
+      aria-label={`${text}. ${LIMIT_DISPLAY_HINT[displayMode]}`}
+      onClick={(event) => {
+        event.stopPropagation();
+        onCycleDisplay();
+      }}
+      className={`${showsReset ? "text-right text-muted-foreground tabular-nums" : percentTextClass(used)} ${className} -mx-0.5 cursor-pointer rounded-sm px-0.5 transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset`}
+    >
+      {text}
+    </button>
+  );
+}
+
+/** A window's countdown, "now" once it has passed, or a dash while it has no reset planned. */
+function resetTextOf(window: LimitPoolWindow, now: number, gt: ReturnType<typeof useGT>): string {
+  const next = nextResetOf(window, now);
+  const countdown = next ? formatResetCountdown(next.at, now, gt) : null;
+  return countdown ?? (isExpired(window, now) ? "now" : NO_RESET);
+}
+
 function WindowRow({
   window,
   weeklyUsed,
@@ -428,20 +475,21 @@ function WindowRow({
   const gt = useGT();
   const locale = useLocale();
   const m = useMessages();
-  const remaining = Math.max(0, Math.min(100, Math.round(window.remainingPercent)));
-  const used = 100 - remaining;
+  const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
+  const used = usedPercentOf(window);
+  const remaining = 100 - used;
   const elapsed = windowElapsedPercent(window, now);
   const runOut = runOutOf(window, used, now);
   const short = windowShortLabel(window, scoped, gt);
   // Resets are sorted by time but not filtered: a stale account can sit first.
-  const next = window.resets.find((reset) => reset.at > now) ?? window.resets.at(-1);
+  const next = nextResetOf(window, now) ?? window.resets.at(-1);
   const resetsIn = next ? formatResetsIn(next.member.window, now, m, "in") : null;
-  const resetShort = next ? formatResetCountdown(next.at, now, gt) : null;
+  const resetShort = resetTextOf(window, now, gt);
   const label = window.label;
   const primaryTip = resetsIn
     ? gt`${{ label }}: ${{ used }}% used, ${{ resetsIn }}`
     : gt`${{ label }}: ${{ used }}% used`;
-  const runOutFormatted = runOut ? formatRunOut(runOut, locale, gt) : null;
+  const runOutFormatted = runOut ? formatRunOut(runOut, locale, timestampFormat, gt) : null;
   const paceTip = runOutFormatted
     ? runOut?.session
       ? gt`At this pace, runs out around ${{ clock: runOutFormatted.clock }} before reset`
@@ -450,26 +498,13 @@ function WindowRow({
       ? gt`~${{ perDay: Math.round(remaining / Math.max(1, (next.at - now) / (24 * 60 * 60_000))) }}%/day left until reset`
       : null;
   const ariaLabel = paceTip ? `${primaryTip}. ${paceTip}` : primaryTip;
-  const cycleText =
-    displayMode === "reset"
-      ? (resetShort ?? gt`${{ used }}%`)
-      : displayMode === "weekly" && weeklyUsed !== null
-        ? gt`${{ used: weeklyUsed }}%`
-        : gt`${{ used }}%`;
-  const cycleClass =
-    displayMode === "reset" && resetShort
-      ? "text-right text-muted-foreground tabular-nums"
-      : displayMode === "weekly" && weeklyUsed !== null
-        ? percentTextClass(weeklyUsed)
-        : percentTextClass(used);
-  const cycleLabel =
-    displayMode === "percent"
-      ? "Click to show time until reset"
-      : displayMode === "reset"
-        ? "Click to show weekly limit percentage"
-        : "Click to show percentage";
-  const secondaryText =
-    displayMode === "weekly" && weeklyUsed !== null ? "7d" : (resetShort ?? "");
+  // Only the 5-hour row has another limit to switch to: weekly rows already show their own.
+  const showsWeekly = displayMode === "weekly" && window.kind === "session" && weeklyUsed !== null;
+  const secondaryText = showsWeekly
+    ? gt({ context: "usage limit window length, short" })`7d`
+    : displayMode === "reset"
+      ? gt`${{ used }}%`
+      : resetShort;
   return (
     <div className="flex flex-col gap-0.5">
       <SharedTooltipTrigger
@@ -486,7 +521,7 @@ function WindowRow({
         }
         render={
           <div
-            role="img"
+            role="group"
             aria-label={ariaLabel}
             className="grid h-4 cursor-default grid-cols-[2.5rem_1fr_auto] items-center gap-1.5 text-xs whitespace-nowrap"
           />
@@ -508,26 +543,14 @@ function WindowRow({
         )}
         <LimitBar used={used} elapsed={elapsed} color={color} />
         <span className="flex shrink-0 items-center gap-1.5">
-          <button
-            type="button"
-            title={cycleLabel}
-            aria-label={cycleLabel}
-            onClick={(event) => {
-              event.stopPropagation();
-              onCycleDisplay();
-            }}
-            className={`${cycleClass} -mx-0.5 w-11 cursor-pointer rounded-sm px-0.5 transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset`}
-          >
-            {cycleText}
-          </button>
-          <span
-            aria-hidden
-            className={
-              secondaryText
-                ? "h-2.5 w-px shrink-0 bg-border"
-                : "h-2.5 w-px shrink-0 bg-transparent"
-            }
+          <LimitValue
+            used={showsWeekly ? weeklyUsed : used}
+            reset={resetShort}
+            displayMode={displayMode}
+            onCycleDisplay={onCycleDisplay}
+            className="w-11"
           />
+          <span aria-hidden className="h-2.5 w-px shrink-0 bg-border" />
           <span className="w-10 text-right text-2xs text-muted-foreground tabular-nums">
             {secondaryText}
           </span>
@@ -613,7 +636,10 @@ function tokenMilestonePercent(tokens: number, scale: number): number {
   return Math.max(2, Math.min(100, Math.round((tokens / scale) * 100)));
 }
 
-/** One line per service: its bars stacked, and the share of the tightest limit. */
+/**
+ * One line per service: its bars stacked, and one labelled number. It starts at the 5-hour limit
+ * and cycles like the detailed rows: percentage, time until reset, weekly percentage.
+ */
 function CompactLimitRow({
   summary,
   now,
@@ -628,53 +654,26 @@ function CompactLimitRow({
   const gt = useGT();
   const locale = useLocale();
   const color = driverColor(summary.driver);
+  const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
   const rows = summary.windows.map((window) => {
-    const used = 100 - Math.max(0, Math.min(100, Math.round(window.remainingPercent)));
-    const elapsed = windowElapsedPercent(window, now);
-    const tone = paceToneOf(used, elapsed, window.kind);
-    const runOut = runOutOf(window, used, now);
+    const used = usedPercentOf(window);
     return {
       window,
       used,
-      elapsed,
-      tone,
-      runOut,
+      elapsed: windowElapsedPercent(window, now),
+      runOut: runOutOf(window, used, now),
     };
   });
-  const tightest = rows.reduce((worst, row) => {
-    const rankDiff = TONE_RANK[row.tone] - TONE_RANK[worst.tone];
-    if (rankDiff !== 0) return rankDiff > 0 ? row : worst;
-    return row.used > worst.used ? row : worst;
-  });
-  const weeklyRow = rows.find(
-    (row) => row.window.kind === "weekly" && !summary.scopedIds.has(row.window.id),
-  );
-  const tightestNext =
-    tightest.window.resets.find((reset) => reset.at > now) ?? tightest.window.resets.at(-1);
-  const tightestReset = tightestNext ? formatResetCountdown(tightestNext.at, now, gt) : null;
-  const cycleText =
-    displayMode === "reset" && tightestReset
-      ? tightestReset
-      : displayMode === "weekly" && weeklyRow
-        ? gt`${{ used: weeklyRow.used }}%`
-        : gt`${{ used: tightest.used }}%`;
-  const cycleClass =
-    displayMode === "reset" && tightestReset
-      ? "text-right text-muted-foreground tabular-nums"
-      : displayMode === "weekly" && weeklyRow
-        ? percentTextClass(weeklyRow.used)
-        : percentTextClass(tightest.used);
-  const cycleLabel =
-    displayMode === "percent"
-      ? "Click to show time until reset"
-      : displayMode === "reset"
-        ? "Click to show weekly limit percentage"
-        : "Click to show percentage";
+  const own = rows.filter((row) => !summary.scopedIds.has(row.window.id));
+  const session = own.find((row) => row.window.kind === "session");
+  const weekly = own.find((row) => row.window.kind === "weekly");
+  const main = session ?? weekly ?? rows[0];
+  const shown = displayMode === "weekly" ? (weekly ?? main) : main;
   const lines = rows.map(({ window, used, runOut }) => {
     const label = window.label;
     const base = gt`${{ label }}: ${{ used }}% used`;
     if (!runOut) return base;
-    const when = formatRunOut(runOut, locale, gt).short;
+    const when = formatRunOut(runOut, locale, timestampFormat, gt).short;
     return `${base} · ⚠ ${when}`;
   });
   return (
@@ -692,7 +691,7 @@ function CompactLimitRow({
       }
       render={
         <div
-          role="img"
+          role="group"
           aria-label={[summary.label, ...lines].join(", ")}
           className="grid cursor-default grid-cols-[0.75rem_1fr_auto] items-center gap-2 text-xs whitespace-nowrap"
         />
@@ -710,18 +709,20 @@ function CompactLimitRow({
           />
         ))}
       </span>
-      <button
-        type="button"
-        title={cycleLabel}
-        aria-label={cycleLabel}
-        onClick={(event) => {
-          event.stopPropagation();
-          onCycleDisplay();
-        }}
-        className={`${cycleClass} -mx-0.5 min-w-10 cursor-pointer rounded-sm px-0.5 transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset`}
-      >
-        {cycleText}
-      </button>
+      {shown ? (
+        <span className="flex items-center gap-1.5">
+          <span className="text-2xs text-muted-foreground tabular-nums">
+            {windowShortLabel(shown.window, summary.scopedIds.has(shown.window.id), gt)}
+          </span>
+          <LimitValue
+            used={shown.used}
+            reset={resetTextOf(shown.window, now, gt)}
+            displayMode={displayMode}
+            onCycleDisplay={onCycleDisplay}
+            className="w-11"
+          />
+        </span>
+      ) : null}
     </SharedTooltipTrigger>
   );
 }
@@ -744,30 +745,34 @@ function LimitBlock({
   const weeklyWindow = summary.windows.find(
     (window) => window.kind === "weekly" && !summary.scopedIds.has(window.id),
   );
-  const weeklyUsed =
-    weeklyWindow !== undefined
-      ? 100 - Math.max(0, Math.min(100, Math.round(weeklyWindow.remainingPercent)))
-      : null;
+  const weeklyUsed = weeklyWindow !== undefined ? usedPercentOf(weeklyWindow) : null;
   // Run-outs sit on the provider's line so rows never grow: "blocked › 5h → 15:15 · 7d → Sat", in the
   // rows' order, each warned row marking its own label. They take the reset clock's room; every
   // row still shows its own countdown.
-  const warnings = summary.windows.flatMap((window) => {
-    const used = 100 - Math.max(0, Math.min(100, Math.round(window.remainingPercent)));
-    const runOut = runOutOf(window, used, now);
+  const runOuts = summary.windows.flatMap((window) => {
+    const runOut = runOutOf(window, usedPercentOf(window), now);
     if (runOut === null) return [];
     const label = windowShortLabel(window, summary.scopedIds.has(window.id), gt);
     return [
       {
         id: window.id,
+        at: runOut.at,
         urgent: runOut.urgent,
         label,
-        when: formatRunOut(runOut, locale, gt).day,
+        when: formatRunOut(runOut, locale, timestampFormat, gt).day,
       },
     ];
   });
+  // The soonest ones, still in the rows' order.
+  const soonest = new Set(
+    runOuts
+      .toSorted((a, b) => a.at - b.at)
+      .slice(0, MAX_RUN_OUT_LABELS)
+      .map((runOut) => runOut.id),
+  );
+  const warnings = runOuts.filter((runOut) => soonest.has(runOut.id));
   const nextReset = summary.windows
-    .flatMap((window) => window.resets)
-    .filter((reset) => reset.at > now)
+    .flatMap((window) => nextResetOf(window, now) ?? [])
     .toSorted((a, b) => a.at - b.at)[0];
   const sameDay =
     nextReset !== undefined &&
@@ -1007,6 +1012,27 @@ export const SidebarUsageCard = memo(function SidebarUsageCard() {
     const summary = summarize(pool);
     return summary ? [summary] : [];
   });
+
+  // T3 Code doesn't read a limit again when its window ends, so the old percentage would stay.
+  const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
+    reportFailure: false,
+  });
+  const expired = limits.some((summary) => summary.windows.some((limit) => isExpired(limit, now)));
+  const refreshExpired = useEffectEvent(() => {
+    for (const [environmentId, presentation] of presentations) {
+      if (presentation.connection.phase !== "connected") continue;
+      // Shared with the Usage page, which allows one automatic read every five minutes.
+      void refreshUsageLimits(
+        environmentId,
+        () => refreshProviders({ environmentId, input: { limitsOnly: true, fresh: false } }),
+        true,
+      ).catch(() => undefined);
+    }
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asks the server again each minute until the ended window is replaced
+  useEffect(() => {
+    if (expired && sidebarVisible) refreshExpired();
+  }, [expired, sidebarVisible, now]);
 
   const window = useWeekWindow(now);
   const { shown, merged: answered, environments } = useUsage(window);

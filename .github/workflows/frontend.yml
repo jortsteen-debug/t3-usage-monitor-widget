@@ -60,7 +60,7 @@ jobs:
         with:
           node-version: "26"
           run-install: false
-      - run: bash scripts/build-frontend.sh "$VERSION" out
+      - run: bash scripts/build-frontend.sh "$VERSION" "out/$VERSION"
         env:
           VERSION: ${{ matrix.version }}
           BOOT_CHECK: "1"
@@ -90,9 +90,11 @@ jobs:
         with:
           pattern: frontend-*
           path: builds
+          # Without this, a single build would land outside its own version folder.
+          merge-multiple: true
       - run: |
           for version in $(jq -r '.[]' <<<"$VERSIONS"); do
-            files="builds/frontend-$version"
+            files="builds/$version"
             if [[ ! -f "$files/frontend.zip" ]]; then
               gh label create build-failed --force >/dev/null
               gh issue create --label build-failed --title "T3 Code $version ($CARD)" \

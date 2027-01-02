@@ -56,6 +56,7 @@ A custom frontend runs with T3 Code's permissions: it can read your conversation
 | --- | --- |
 | `card/` | The card, and the script that adds it to T3 Code |
 | `scripts/` | Builds the frontend for one T3 Code version |
+| `tests/` | Clicks through the card in a browser |
 | `windows/`, `mac/` | The installers and their tests |
 
 A change in `card/` on `main` is built automatically and reaches everyone who has the widget. If a build fails, GitHub opens an issue. Close that issue to try again.
