@@ -301,6 +301,7 @@ internal static class Widget
     /// Assets first, index.html last: T3 Code reloads its window when index.html changes.
     private static void Replace(string fresh, string frontend)
     {
+        Directory.CreateDirectory(frontend);
         var wanted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string file in Directory.GetFiles(fresh, "*", SearchOption.AllDirectories))
         {
