@@ -1,6 +1,8 @@
 #!/bin/bash
 # Opens the app that build.sh made and saves a picture of its window: screenshot.sh <output folder>
+# For a throwaway machine: it changes the system's light or dark appearance.
 set -euo pipefail
+[[ "${CI:-}" == true ]] || { echo "Run this on a throwaway machine."; exit 1; }
 mkdir -p "$1"
 out="$(cd "$1" && pwd)"
 app="$(cd "$(dirname "$0")/.." && pwd)/.build/mac/image/T3 Usage Monitor Widget.app"
@@ -11,12 +13,10 @@ sw_vers -productVersion
 swiftc --version 2>&1 | head -1
 
 for look in light dark; do
-  style=(-AppleInterfaceStyle Light)
-  [[ $look == light ]] || style=(-AppleInterfaceStyle Dark)
-  T3_APP="$fake" "$app/Contents/MacOS/widget" "${style[@]}" &
-  pid=$!
+  if [[ $look == dark ]]; then defaults write -g AppleInterfaceStyle Dark; else defaults delete -g AppleInterfaceStyle 2>/dev/null || true; fi
+  open -n --env "T3_APP=$fake" "$app"
   sleep 6
-  kill -0 "$pid" # still running: it did not crash
+  pid="$(pgrep -f "$app/Contents/MacOS/widget")" # still running: it did not crash
   window="$(swift - "$pid" <<'SWIFT'
 import CoreGraphics
 let pid = Int(CommandLine.arguments[1])!
@@ -28,6 +28,6 @@ SWIFT
   [[ "$window" != 0 ]] || { echo "FAIL no window"; exit 1; }
   screencapture -x -l"$window" "$out/$look.png" || echo "No permission to take a picture."
   kill "$pid"
-  wait "$pid" 2>/dev/null || true
+  while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
   echo "ok   opens its window ($look)"
 done
